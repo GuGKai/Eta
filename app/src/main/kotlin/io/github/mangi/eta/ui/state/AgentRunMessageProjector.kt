@@ -7,6 +7,7 @@ import io.github.mangi.eta.agent.runtime.AgentTokenUsage
 import io.github.mangi.eta.agent.runtime.SearchSuggestionsBudget
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
+import io.github.mangi.eta.ui.components.chat.PresentDeliverablesLocal
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
@@ -176,7 +177,9 @@ internal class AgentRunMessageProjector(
         }
         return messages.filterNot { message ->
             when (message) {
-                is AgentMessageUi -> isAssistantMessageForRun(message.id, runId)
+                // fork：已答/未答的提问卡片在回放中保留，appendAskCard 的同 id 去重会跳过重建。
+                is AgentMessageUi -> isAssistantMessageForRun(message.id, runId) &&
+                    !AgentReplayAskPreserveLocal.shouldPreserveDuringReplay(message)
                 is ThinkingMessageUi -> message.id.startsWith("$runId-thinking-")
                 is ToolActivityMessageUi -> message.id.startsWith("$runId-tool-")
                 is SystemNoticeMessageUi ->
@@ -429,13 +432,17 @@ internal class AgentRunMessageProjector(
         runId: String,
         messages: List<AgentChatMessageUi>,
     ): List<AgentChatMessageUi> =
-        messages.map { message ->
-            if (message is AgentMessageUi && isAssistantMessageForRun(message.id, runId)) {
-                message.settled()
-            } else {
-                message
-            }
-        }
+        // fork：工具调用发生在最终正文之前，交付物声明要在定稿时搬到本轮最后一条回答上。
+        PresentDeliverablesLocal.attachDeclared(
+            runId,
+            messages.map { message ->
+                if (message is AgentMessageUi && isAssistantMessageForRun(message.id, runId)) {
+                    message.settled()
+                } else {
+                    message
+                }
+            },
+        )
 
     fun finalizeTextRound(
         runId: String,

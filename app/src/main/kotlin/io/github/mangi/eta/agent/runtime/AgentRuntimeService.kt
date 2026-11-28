@@ -5,9 +5,6 @@ import java.util.concurrent.RejectedExecutionException
 import android.annotation.SuppressLint
 import android.app.Service
 import android.app.ActivityOptions
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import io.github.mangi.eta.R
 import io.github.mangi.eta.ui.MainActivity
@@ -47,7 +44,6 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.itos.coui.effect.LocalCouiContourGlowEnabled
-import io.github.mangi.eta.AppForegroundState
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.device.RootAccess
@@ -72,7 +68,6 @@ import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplaySnapshot
-import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
@@ -148,11 +143,6 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     private var capsuleLensParams: WindowManager.LayoutParams? = null
     private var resultCardParams: WindowManager.LayoutParams? = null
     private var resultCardBack: Pair<OnBackInvokedDispatcher, OnBackInvokedCallback>? = null
-
-    /** 回复完成通知的独立渠道：用户可在系统通知设置里单独配置声音/震动。 */
-    private val replyChannelId = "eta_reply_done"
-    private val replyNotificationId = 1108
-    private val replyPreviewLimit = 60
 
     /** 窗口只投影当前手机控制者；各运行的状态保留在自己的记录中。 */
     private val state = mutableStateOf(AgentOverlayState.Initial)
@@ -715,7 +705,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             // 定时任务例外：结果由 ScheduledTaskNotificationManager 按任务自身的投递模式通知，
             // 这里再补一条「回复完成」就成了同一件事提醒两次。
             if (result.ok && scheduledRunContext(run.request) == null) {
-                notifyReplyCompleted(result.content, replyConversationTarget(run.request))
+                notifyReplyCompleted(result.content, replyConversationTarget(run.request), run.runId)
             }
             val guiState = guiControl.state.value
             if (lastGuiOwnerRunId != run.runId || guiState.userPaused ||
@@ -790,70 +780,21 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
      * 回复完成后弹出的普通通知：走独立渠道，用户可在系统通知设置里配置是否响铃/震动。
      *
      * 点击落点与「需要你选择」通知一致：回到这一轮回复所在的会话，而不是只把 Eta 本体拉到前台。
+     * 具体实现在 [ReplyNotificationLocal]：通知 ID 与 PendingIntent requestCode 按会话/run 派生，
+     * 不再固定占用 1108（该 ID 是并行执行卡片的第二张，会被执行服务尾发清理撤回）。
      */
     private fun notifyReplyCompleted(
         content: String,
         target: ReplyConversationTarget = ReplyConversationTarget(),
+        runId: String = "",
     ) {
-        // 用户此刻能直接读到回复（Eta 本体界面，或语音唤醒的助理浮窗）时不发通知；
-        // 只有浮窗已经收起、回答落在用户看不到的地方（关窗后台续跑）才提醒。
-        if (AppForegroundState.hasVisibleSurface) return
-        runCatching {
-            val manager = getSystemService(NotificationManager::class.java) ?: return
-            if (manager.getNotificationChannel(replyChannelId) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        replyChannelId,
-                        getString(R.string.execution_reply_done_channel),
-                        NotificationManager.IMPORTANCE_DEFAULT,
-                    ),
-                )
-            }
-            val body = MarkdownTextStripper.strip(content)
-            // CLEAR_TOP + SINGLE_TOP 让已有界面走 onNewIntent 复用，避免叠出第二个会话页。
-            val openIntent = Intent(this, MainActivity::class.java)
-                .addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                )
-                .apply {
-                    when {
-                        target.conversationId != null -> {
-                            action = MainActivity.ACTION_OPEN_CONVERSATION_ID
-                            putExtra(MainActivity.EXTRA_CONVERSATION_ID, target.conversationId)
-                        }
-                        target.overlayConversationKey != null -> {
-                            action = EtaAssistantOverlayService.ACTION_OPEN_CONVERSATION
-                            putExtra(
-                                EtaAssistantOverlayService.EXTRA_CONVERSATION_KEY,
-                                target.overlayConversationKey,
-                            )
-                        }
-                    }
-                }
-            val open = PendingIntent.getActivity(
-                this,
-                0,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val preview = body.take(replyPreviewLimit)
-                .ifBlank { getString(R.string.execution_reply_done_fallback) }
-            val notification = Notification.Builder(this, replyChannelId)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(getString(R.string.execution_reply_done_title))
-                .setContentText(preview)
-                .setStyle(Notification.BigTextStyle().bigText(body))
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .build()
-            manager.notify(replyNotificationId, notification)
-        }.onFailure { throwable ->
-            AndroidAgentLogger.warnThrottled("runtime_reply_notification_failed") {
-                "Agent reply notification failed: type=${throwable.safeLogType()}"
-            }
-        }
+        ReplyNotificationLocal.notifyCompleted(
+            context = this,
+            runId = runId,
+            conversationId = target.conversationId,
+            overlayConversationKey = target.overlayConversationKey,
+            content = content,
+        )
     }
 
     private fun sendEventTo(

@@ -9,6 +9,7 @@ import io.github.mangi.eta.agent.roleplay.RoleplayBinding
 import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.ui.components.RoleplayChatUi
+import io.github.mangi.eta.ui.components.chat.FileArtifactUi
 
 @Immutable
 internal data class AgentChatUiState(
@@ -91,6 +92,12 @@ data class AgentMessageUi(
     val askCard: AskQuestionCard? = null,
     /** 用户已经提交的答案原文（不含给模型的引导语），用于回显与去重。 */
     val askAnswer: String? = null,
+    /**
+     * fork：本轮由 `present_deliverables` 显式声明的交付物。
+     * null 表示本轮没有声明（走正文推导）；非 null（哪怕是空列表）表示声明优先，卡片只显示这里的内容。
+     * 仅当前内存会话展示，不进入消息存储、归档与导出（重开会话时由工具消息里的 command 回放）。
+     */
+    val declaredDeliverables: List<FileArtifactUi>? = null,
 ) : AgentChatMessageUi
 
 enum class SystemNoticeCode(val wireValue: String) {

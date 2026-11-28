@@ -893,6 +893,16 @@ private fun AgentMessageBlock(
             )
         }
 
+        // fork 本地功能：正文提到的本地文件汇总成文件卡片（开关关闭、流式中或推导为空时不占位）。
+        // declared 非空时以 present_deliverables 的声明为准，不再从正文推导。
+        FileArtifactCardSlot(
+            messageId = message.id,
+            content = bodyContent,
+            isStreaming = message.isStreaming,
+            declared = message.declaredDeliverables,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+
         if (promptSuggestions.isNotEmpty()) {
             SuggestionChips(
                 prompts = promptSuggestions,

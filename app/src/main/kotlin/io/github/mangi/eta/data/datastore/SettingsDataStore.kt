@@ -295,6 +295,17 @@ internal object SettingsDataStore {
         dataStore.writeDeepSeekBalanceJson(value)
     }
 
+    /** 「文件卡片」开关（默认开）；实现见 SettingsDataStoreLocal.kt。 */
+    fun fileCardEnabledFlow(): Flow<Boolean> {
+        ensureInitialized()
+        return dataStore.fileCardEnabledFlow()
+    }
+
+    suspend fun setFileCardEnabled(enabled: Boolean) {
+        ensureInitialized()
+        dataStore.writeFileCardEnabled(enabled)
+    }
+
     suspend fun updateSettings(transform: (Settings) -> Settings) {
         ensureInitialized()
         dataStore.edit { prefs ->

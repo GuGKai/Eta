@@ -44,6 +44,7 @@ import com.itos.coui.layout.Group
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.subagent.SubagentProfile
+import io.github.mangi.eta.agent.subagent.SubagentProfileCacheLocal
 import io.github.mangi.eta.agent.subagent.SubagentProfileCatalog
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.model.AppearanceUiStyle
@@ -110,6 +111,10 @@ private class CustomSubagentDraft(
     val prompt = TextFieldState(prompt)
 }
 
+// fork：上次首发的 SubagentSettings 内存快照，用于本页首帧预填，
+// 避免「思考强度」等条件渲染的行在 Flow 首发值到达前 pop-in。
+private var lastSubagentSettingsSnapshot: SubagentSettings? = null
+
 @Composable
 internal fun SubagentSettingsScreen(
     onBack: () -> Unit,
@@ -122,21 +127,32 @@ internal fun SubagentSettingsScreen(
         mutableStateOf(agentPrefs?.getBoolean(Prefs.Keys.AGENT_SUBAGENT_ENABLED, defaultEnabled) ?: defaultEnabled)
     }
 
-    val providers by ProviderRepository.providersFlow().collectAsStateWithLifecycle(initialValue = emptyList())
-    val primaryProviderId by RuntimeConfigRepository.selectedProviderIdFlow().collectAsStateWithLifecycle(initialValue = null)
-    val primaryModelId by RuntimeConfigRepository.selectedModelIdFlow().collectAsStateWithLifecycle(initialValue = null)
-    val subagentSettings by RuntimeConfigRepository.subagentSettingsFlow().collectAsStateWithLifecycle(initialValue = SubagentSettings())
+    // fork：四个 Flow 用内存快照预填首帧，让「模型」「思考强度」行打开即渲染真实值；
+    // 快照冷时退化为原行为（等首发值），不会比原来更差。
+    val providers by ProviderRepository.providersFlow()
+        .collectAsStateWithLifecycle(initialValue = ProviderRepository.cachedProviders())
+    val primaryProviderId by RuntimeConfigRepository.selectedProviderIdFlow()
+        .collectAsStateWithLifecycle(initialValue = RuntimeConfigRepository.cachedSelectedProviderId())
+    val primaryModelId by RuntimeConfigRepository.selectedModelIdFlow()
+        .collectAsStateWithLifecycle(initialValue = RuntimeConfigRepository.cachedSelectedModelId())
+    val subagentSettings by RuntimeConfigRepository.subagentSettingsFlow()
+        .collectAsStateWithLifecycle(initialValue = lastSubagentSettingsSnapshot ?: SubagentSettings())
+    LaunchedEffect(subagentSettings) { lastSubagentSettingsSnapshot = subagentSettings }
 
-    var customProfiles by remember { mutableStateOf<List<SubagentProfile>>(emptyList()) }
+    // fork：首帧直接复用内存快照；loaded 区分「还没加载完」与「确实没有」，不再先画假空态。
+    val cachedProfiles = remember { SubagentProfileCacheLocal.snapshot() }
+    var customProfiles by remember { mutableStateOf(cachedProfiles.orEmpty()) }
+    var customProfilesLoaded by remember { mutableStateOf(cachedProfiles != null) }
     fun reloadCustomProfiles() {
         scope.launch {
-            customProfiles = withContext(Dispatchers.IO) {
-                SubagentProfileCatalog.listCustom()
-            }
+            val fresh = withContext(Dispatchers.IO) { SubagentProfileCacheLocal.refresh() }
+            customProfiles = fresh
+            customProfilesLoaded = true
         }
     }
     LaunchedEffect(Unit) {
-        RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
+        // fork：全局初始化与列表加载并行，不再让目录扫描排在 DB/DataStore/IPC 之后。
+        launch { RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance) }
         reloadCustomProfiles()
     }
 
@@ -493,7 +509,9 @@ internal fun SubagentSettingsScreen(
                 }
 
                 Group(title = stringResource(R.string.subagent_settings_group_custom)) {
-                    if (customProfiles.isEmpty()) {
+                    if (!customProfilesLoaded) {
+                        // fork：加载完成前不画空态卡，避免假空态整块塌缩
+                    } else if (customProfiles.isEmpty()) {
                         ListEmptyState(
                             title = stringResource(R.string.subagent_settings_empty_title),
                             summary = stringResource(R.string.subagent_settings_empty_summary),
@@ -744,7 +762,9 @@ internal fun SubagentSettingsScreen(
                             .padding(horizontal = 12.dp)
                             .padding(bottom = 12.dp),
                     ) {
-                        if (customProfiles.isEmpty()) {
+                        if (!customProfilesLoaded) {
+                            // fork：同上，加载完成前不画空态卡
+                        } else if (customProfiles.isEmpty()) {
                             ListEmptyState(
                                 title = stringResource(R.string.subagent_settings_empty_title),
                                 summary = stringResource(R.string.subagent_settings_empty_summary),

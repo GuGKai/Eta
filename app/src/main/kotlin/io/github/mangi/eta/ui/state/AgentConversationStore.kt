@@ -21,6 +21,7 @@ import io.github.mangi.eta.data.repository.ConversationSearchRepository
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.core.safeStackTrace
+import io.github.mangi.eta.ui.components.chat.PresentDeliverablesLocal
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
@@ -352,7 +353,9 @@ internal object AgentConversationStore {
     private suspend fun loadMessagePage(dao: ConversationDao, conversationId: String, before: Int): MessagePage {
         val rows = dao.messagesBefore(conversationId, before, MESSAGE_LOAD_PAGE_SIZE)
         val startIndex = rows.firstOrNull()?.sortIndex ?: 0
-        return MessagePage(rows.mapNotNull { it.toMessageOrNull() }, startIndex, dao.hasMessagesBefore(conversationId, startIndex))
+        // fork：工具消息自带 command，历史会话里按 run 把交付物声明回挂到对应回答。
+        val messages = PresentDeliverablesLocal.attachAll(rows.mapNotNull { it.toMessageOrNull() })
+        return MessagePage(messages, startIndex, dao.hasMessagesBefore(conversationId, startIndex))
     }
 
     suspend fun loadAllMessages(context: Context, conversationId: String): List<AgentChatMessageUi> =
@@ -360,7 +363,7 @@ internal object AgentConversationStore {
             val database = EtaDatabase.get(context.applicationContext)
             database.withTransaction {
                 val dao = database.conversationDao()
-                buildList {
+                val loaded = buildList<AgentChatMessageUi> {
                     var offset = 0
                     while (true) {
                         val page = dao.messagesPage(conversationId, MESSAGE_LOAD_PAGE_SIZE, offset)
@@ -369,6 +372,8 @@ internal object AgentConversationStore {
                         offset += page.size
                     }
                 }
+                // fork：与展示窗口同一条回挂规则，历史会话的交付物卡片不会丢。
+                PresentDeliverablesLocal.attachAll(loaded)
             }
         }
 

@@ -5,6 +5,7 @@ package io.github.mangi.eta.data.datastore
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
@@ -59,4 +60,17 @@ internal suspend fun DataStore<Preferences>.writeDeepSeekBalanceJson(value: Stri
     edit { preferences ->
         preferences[DEEPSEEK_BALANCE] = value
     }
+}
+
+private val FILE_CARD_ENABLED = booleanPreferencesKey("file_card_enabled_v1")
+
+/**
+ * 「文件卡片」开关：AI 回答正文提到本地文件时，在回答最下方汇总成一张卡片。
+ * 默认开；关闭时对话里完全不出现这张卡片。
+ */
+internal fun DataStore<Preferences>.fileCardEnabledFlow(): Flow<Boolean> =
+    data.map { prefs -> prefs[FILE_CARD_ENABLED] ?: true }
+
+internal suspend fun DataStore<Preferences>.writeFileCardEnabled(enabled: Boolean) {
+    edit { it[FILE_CARD_ENABLED] = enabled }
 }

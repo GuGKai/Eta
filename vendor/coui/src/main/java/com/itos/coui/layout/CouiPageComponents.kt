@@ -79,17 +79,18 @@ fun Group(
     footer: String? = null,
     headerActions: @Composable RowScope.() -> Unit = {},
     colors: CouiPageColors = CouiPageDefaults.themeColors(),
+    horizontalMargin: androidx.compose.ui.unit.Dp = CouiPageDefaults.horizontalMargin,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val topSpacing = if (title.isNullOrEmpty()) CouiPageDefaults.groupSpacing else CouiPageDefaults.categoryTopSpacing
     Column(modifier.fillMaxWidth().padding(top = topSpacing)) {
-        if (!title.isNullOrEmpty()) Row(Modifier.padding(horizontal = 32.dp, vertical = 8.dp).heightIn(min = 16.dp),
+        if (!title.isNullOrEmpty()) Row(Modifier.padding(horizontal = horizontalMargin + 16.dp, vertical = 8.dp).heightIn(min = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(text = title, kind = CouiTextKind.GroupTitle, color = colors.summary, modifier =
                 Modifier.weight(1f).semantics { heading() }, textAlign = TextAlign.Start)
             headerActions()
         }
-        Column(Modifier.padding(horizontal = CouiPageDefaults.horizontalMargin).fillMaxWidth()
+        Column(Modifier.padding(horizontal = horizontalMargin).fillMaxWidth()
             .clip(CouiPageDefaults.shape).background(colors.card), content = content)
         if (!footer.isNullOrEmpty()) Footer(text = footer, color = colors.summary)
     }

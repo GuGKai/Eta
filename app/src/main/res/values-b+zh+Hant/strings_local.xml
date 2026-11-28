@@ -222,4 +222,17 @@
     <string name="local_ask_notification_text">%1$s</string>
     <string name="local_ask_notification_text_multi">%1$s（共 %2$d 個問題）</string>
     <string name="local_ask_notification_fallback">對話裡有問題等你選擇</string>
+    <string name="local_file_card_title">生成了 %1$d 個檔案</string>
+    <string name="local_file_card_expand_all">全部 %1$d 個檔案</string>
+    <string name="local_file_card_collapse">收起</string>
+    <string name="local_file_card_open">開啟</string>
+    <string name="local_file_card_open_location">開啟所在位置</string>
+    <string name="local_file_card_no_app">沒有應用程式能開啟這種檔案</string>
+    <string name="local_file_card_copy_toast">該目錄不支援直接檢視，已複製副本到 Download/Eta</string>
+    <string name="local_file_card_reveal_failed">無法開啟檔案管理員</string>
+    <string name="local_file_card_settings_title">檔案卡片</string>
+    <string name="local_file_card_kind_folder">資料夾</string>
+    <string name="local_file_card_kind_file">檔案</string>
+    <string name="local_file_card_title_delivered">交付了 %1$d 個檔案</string>
+    <string name="local_file_card_folder_items">%1$d 項</string>
 </resources>

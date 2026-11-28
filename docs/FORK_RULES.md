@@ -15,7 +15,23 @@ Eta 的 fork 采用「上游一间、fork 一间、COUI 自己一栋」的落位
    `AgentLocalTools`、`LocalFileToolBackend`、`LocalNetworkPermission`、`AppearanceThemeLocals`、
    `AssistantOverlaySettingsScreenLocal`、`ConversationTitleSettingsScreenLocal`、
    `ItemDescriptionDialogLocal`、`SubagentSettingsScreenLocal`、`SubagentActivitySheetLocal`、
-   `RemoteModelImportSheetLocal`、`ScheduledTaskEditorScreenLocal`、`OptionalModelPickerContentLocal`。
+   `RemoteModelImportSheetLocal`、`ScheduledTaskEditorScreenLocal`、`OptionalModelPickerContentLocal`、
+   `FileArtifactDeriverLocal`、`FileArtifactActionsLocal`、`FileCardSettingsItemLocal`（文件卡片；
+   卡片 Composable 本身在 `ui/components/chat/FileArtifactCard.kt`，同属 fork 自有文件）、
+   `PresentDeliverablesLocal`（`present_deliverables` 声明通道：负载 `PresentDeliverablesPayload`、
+   Schema `PresentDeliverablesToolCatalog`、执行器 `PresentDeliverablesToolExecutor` 同在 `agent/present/`；
+   上游只留 `AgentMessageUi.declaredDeliverables` 字段、`AgentLocalTools` 一条分派、
+   `AgentToolCatalog` 一行 Schema、`AgentToolRequirements` 名单里一个工具名、
+   `AgentRunMessageProjector.finalizeText` 与
+   `AgentConversationStore` 两处加载各一行调用）、
+   `AgentReplayAskPreserveLocal`（运行回放保留提问卡片，防止已答状态被回放重建抹掉；
+   上游 `AgentRunMessageProjector.resetForReplay` 的 AgentMessageUi 分支只加一行守卫）、
+   `SubagentProfileCacheLocal`（自定义 Subagent 列表内存快照，供 `SubagentSettingsScreenLocal`
+   首帧复用；上游 `SubagentProfileCatalog` 未改动）。
+   `ReplyNotificationLocal`（回复完成通知：渠道、按会话/run 派生的通知 ID 与 PendingIntent
+   requestCode、Markdown 预览；上游 `AgentRuntimeService` 只保留一行委派调用与
+   `replyConversationTarget` 的落点解析。ID 落在 0x5250xxxx 高段位，禁止再固定占用 1108——
+   1107 起是 `AgentExecutionService` 的并行执行卡片，同 ID 会被它的尾发/下线清理撤回）。
    新增挂载点时同步更新本清单。
 3. **数据库**：迁移只写 `EtaDatabaseMigrations.kt`；`EtaDatabase.version` 只升不降；
    升版本必须同时提供对应 `MIGRATION_x_y`，并在出包前核对已装机 versionCode。

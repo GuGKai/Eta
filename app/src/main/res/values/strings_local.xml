@@ -226,4 +226,17 @@
     <string name="local_ask_notification_text">%1$s</string>
     <string name="local_ask_notification_text_multi">%1$s (%2$d questions)</string>
     <string name="local_ask_notification_fallback">A question is waiting in your conversation</string>
+    <string name="local_file_card_title">Generated %1$d files</string>
+    <string name="local_file_card_expand_all">All %1$d files</string>
+    <string name="local_file_card_collapse">Show less</string>
+    <string name="local_file_card_open">Open</string>
+    <string name="local_file_card_open_location">Open file location</string>
+    <string name="local_file_card_no_app">No app can open this file</string>
+    <string name="local_file_card_copy_toast">This folder cannot be browsed directly; a copy was saved to Download/Eta</string>
+    <string name="local_file_card_reveal_failed">Cannot open the file manager</string>
+    <string name="local_file_card_settings_title">File cards</string>
+    <string name="local_file_card_kind_folder">Folder</string>
+    <string name="local_file_card_kind_file">File</string>
+    <string name="local_file_card_title_delivered">Delivered %1$d files</string>
+    <string name="local_file_card_folder_items">%1$d items</string>
 </resources>

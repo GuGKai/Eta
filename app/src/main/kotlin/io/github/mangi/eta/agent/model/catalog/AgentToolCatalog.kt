@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.catalog
 
+import io.github.mangi.eta.agent.present.PresentDeliverablesToolCatalog
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.config.Prefs
 import org.json.JSONArray
@@ -23,6 +24,8 @@ internal object AgentToolCatalog {
         AgentBatchToolCatalog.project(capabilities.project(JSONArray().also { tools ->
             AgentContextAppToolCatalog.appendTo(tools)
             AgentAskQuestionToolCatalog.appendTo(tools)
+            // fork：声明交付物通道（卡片挂在本轮回答下方，替代正文路径推导）。
+            PresentDeliverablesToolCatalog.appendTo(tools)
             AgentGestureToolCatalog.appendTo(tools)
             AgentTextSystemToolCatalog.appendTo(tools)
             AgentDeviceToolCatalog.appendTo(

@@ -542,6 +542,8 @@ private fun SettingsPageContent(
                         icon = Icons.Rounded.Compress,
                         iconTint = SettingsIconColors.Blue,
                     )
+                    // fork 本地功能：文件卡片开关（与 Miuix 分支一致，跟在自动压缩后面）。
+                    FileCardSettingsItemLocal()
                     CouiIconDivider()
                     CouiPreference(
                         title = stringResource(R.string.conversation_title_settings_title),
@@ -976,6 +978,8 @@ private fun SettingsPageContent(
                             icon = Icons.Rounded.Compress,
                             history = enhancementHistory,
                         )
+                        // fork 本地功能：文件卡片开关（COUI 分支一直有，Miuix 分支同步配齐）。
+                        FileCardSettingsItemLocal()
                         ArrowPreference(
                             title = stringResource(R.string.conversation_title_settings_title),
                             startAction = { SettingsIcon(Icons.Rounded.AutoAwesome) },

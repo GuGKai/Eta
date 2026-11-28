@@ -19,6 +19,7 @@ import io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentHttpClient
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.present.PresentDeliverablesToolExecutor
 import io.github.mangi.eta.agent.runtime.AgentAppContext
 import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
 import io.github.mangi.eta.agent.runtime.GuiControlCoordinator
@@ -263,6 +264,8 @@ internal class AgentLocalTools(
                 "get_current_context" -> textResult(DeviceContextTool.current(context))
                 // 提问本身不需要执行任何动作：答案会作为下一条用户消息回来。
                 "ask_user_question" -> textResult(askUserQuestion(args))
+                // fork：显式声明本轮交付物（卡片替代正文推导），只校验路径，不动设备。
+                "present_deliverables" -> PresentDeliverablesToolExecutor.execute(args)
                 "search_apps" -> textResult(appLaunchTools.searchApps(args))
                 "launch_app" -> {
                     guiTools.clearObservation()
