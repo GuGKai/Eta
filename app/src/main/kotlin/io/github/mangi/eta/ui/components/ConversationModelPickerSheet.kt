@@ -50,8 +50,9 @@ internal fun ConversationModelPickerSheet(
                 visible = visible,
                 title = title,
                 onDismissRequest = onDismissRequest,
-                // 正文自带 LazyColumn，滚动与边缘效果交给它自己。
+                // 正文自带 LazyColumn，滚动与边缘效果交给它自己；没有嵌套模糊菜单，不录整窗源。
                 scrollableContent = false,
+                recordWindowBackdrop = false,
             ) {
                 content()
             }

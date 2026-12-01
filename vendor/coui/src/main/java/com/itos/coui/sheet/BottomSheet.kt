@@ -7,7 +7,6 @@ import android.os.Build
 import android.view.WindowManager
 import android.view.WindowInsetsController
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,11 +23,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -60,6 +59,7 @@ import androidx.core.view.doOnPreDraw
 import com.itos.coui.R
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.LocalCouiBackdrop
+import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.dialog.CouiDialogColors
 import com.itos.coui.dialog.CouiDialogDefaults
@@ -145,7 +145,7 @@ object CouiSheetDefaults {
 @Composable
 fun BottomSheet(
     modifier: Modifier = Modifier,
-    visible: MutableState<Boolean>,
+    visible: State<Boolean>,
     onDismissRequest: (() -> Unit)? = null,
     dismissDescription: String = stringResource(R.string.coui_sheet_dismiss),
     dark: Boolean = CouiTheme.isDark,
@@ -157,6 +157,8 @@ fun BottomSheet(
     material: CouiDialogMaterial? = if (
         CouiDialogDefaults.isMaterialSupported() && (backdrop ?: LocalCouiMenuBackdrop.current) != null
     ) CouiSheetDefaults.material(dark) else null,
+    /** 为面板内后续 Popup/Dialog 录制整窗采样源；无材质的轻量面板可关闭，避免每帧重录。 */
+    recordWindowBackdrop: Boolean = true,
     showDragHandle: Boolean = false,
     nestedScrollEnabled: Boolean = false,
     fullPageOverscroll: Boolean = false,
@@ -168,6 +170,9 @@ fun BottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isVisible = visible.value
+    require(onDismissRequest != null || visible is MutableState<Boolean>) {
+        "只读 visible 必须提供 onDismissRequest"
+    }
     require(sheetHeight == null || (sheetHeight.value.isFinite() && sheetHeight > 0.dp)) { "面板高度必须为有限正值" }
     val windowBackdrop = backdrop ?: LocalCouiMenuBackdrop.current
     if (material != null) {
@@ -178,7 +183,8 @@ fun BottomSheet(
     if (!isVisible && !mounted) return
     val requestDismiss by rememberUpdatedState<() -> Boolean> {
         if (!visible.value) false else {
-            if (onDismissRequest != null) onDismissRequest() else visible.value = false
+            if (onDismissRequest != null) onDismissRequest()
+            else (visible as MutableState<Boolean>).value = false
             true
         }
     }
@@ -352,10 +358,16 @@ fun BottomSheet(
             }
         } }
         // 自身表面仍采样外层窗口；新窗口源只供内容里的后续 Popup/Dialog 使用。
+        // 轻量面板可整体关闭这层录制：否则每次绘制都先把遮罩与面板再录进一个整窗层。
         CompositionLocalProvider(LocalCouiMenuBackdrop provides windowBackdrop) {
-            ProvideCouiMenuBackdrop(isolateContent = false) { source ->
+            val sheetWindowBackdrop = if (recordWindowBackdrop) {
+                rememberCouiBackdrop(parent = windowBackdrop, diagnosticName = "sheet-window")
+            } else null
+            SideEffect { sheetWindowBackdrop?.setIsolateWhenIdle(false) }
+            ProvideCouiMenuBackdrop(sheetWindowBackdrop) {
+                val windowSource = if (sheetWindowBackdrop != null) Modifier.couiBackdrop(sheetWindowBackdrop) else Modifier
                 Box(Modifier.fillMaxSize().onSizeChanged { windowHeight = it.height }
-                    .onGloballyPositioned { windowCoordinates = it }.then(source)) {
+                    .onGloballyPositioned { windowCoordinates = it }.then(windowSource)) {
                     SheetScrim(
                         motion = motion,
                         isVisible = isVisible,
@@ -449,15 +461,17 @@ private fun SheetScrim(
     onDismiss: () -> Unit,
 ) {
     val outside = remember { MutableInteractionSource() }
-    val dismissOnScrim = if (isVisible && motion.entered && dismissOnClickOutside) {
-        Modifier.clickable(outside, null, onClickLabel = dismissDescription, onClick = onDismiss)
-            .semantics { contentDescription = dismissDescription }
+    // entered 只在真实点击时读取；不要把收尾状态放进组合期，否则无障碍树会在动画末尾整体更新。
+    val dismissOnScrim = if (isVisible && dismissOnClickOutside) {
+        Modifier.clickable(outside, null, onClickLabel = dismissDescription) {
+            if (motion.entered) onDismiss()
+        }.semantics { contentDescription = dismissDescription }
     } else Modifier
-    Box(Modifier.fillMaxSize().graphicsLayer {
-        // 遮罩只有一个黑色矩形，直接调制 alpha 可省去整窗离屏合成。
-        compositingStrategy = CompositingStrategy.ModulateAlpha
-        alpha = motion.dim
-    }.background(Color.Black.copy(alpha = dimAmount)).then(dismissOnScrim))
+    Box(Modifier.fillMaxSize().drawBehind {
+        // 遮罩只有一个黑色矩形；在绘制阶段直接读 dim，省掉强制创建的全屏离屏层。
+        val alpha = dimAmount * motion.dim
+        if (alpha > 0f) drawRect(Color.Black, alpha = alpha)
+    }.then(dismissOnScrim))
 }
 
 @Composable
@@ -470,6 +484,13 @@ private fun ColumnScope.SheetContent(
     toolbar: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // 自带 LazyColumn / verticalScroll 的面板不需要这里接管滚动。不要读取 entered：
+    // 它在弹簧收尾时才变为 true，若在该作用域读取会把整个正文树一起重组。
+    if (!scrollableContent && !fullPageOverscroll) {
+        toolbar()
+        content()
+        return
+    }
     val enabled = isVisible && motion.entered
     val pageEffect = if (fullPageOverscroll) rememberCouiOverscrollEffect() else null
     val sheetContent: @Composable ColumnScope.() -> Unit = {

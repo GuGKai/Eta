@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
@@ -62,6 +64,7 @@ import io.github.mangi.eta.ui.components.ScaffoldPage
 import io.github.mangi.eta.ui.components.TopBarActionButton
 import io.github.mangi.eta.ui.components.OptionalModelPickerContent
 import io.github.mangi.eta.ui.components.StatusError
+import io.github.mangi.eta.ui.components.rememberOverlaySheetMaxHeight
 import io.github.mangi.eta.ui.components.coui.CouiButton
 import io.github.mangi.eta.ui.components.coui.CouiButtonRole
 import io.github.mangi.eta.ui.components.coui.CouiConfirmDialog
@@ -206,14 +209,17 @@ internal fun SubagentSettingsScreen(
     var showModelSheet by remember { mutableStateOf(false) }
     var inspectedProfile by remember { mutableStateOf<SubagentProfile?>(null) }
     var retainedProfile by remember { mutableStateOf<SubagentProfile?>(null) }
-    if (inspectedProfile != null) retainedProfile = inspectedProfile
     var editorDraft by remember { mutableStateOf<CustomSubagentDraft?>(null) }
     var retainedDraft by remember { mutableStateOf<CustomSubagentDraft?>(null) }
-    if (editorDraft != null) retainedDraft = editorDraft
     var editorError by remember { mutableStateOf<String?>(null) }
     var deleteTargetProfile by remember { mutableStateOf<SubagentProfile?>(null) }
     var retainedDeleteTarget by remember { mutableStateOf<SubagentProfile?>(null) }
-    if (deleteTargetProfile != null) retainedDeleteTarget = deleteTargetProfile
+    // 保留退场快照，但不能在组合期间写 state；否则打开详情时会额外失效并重组合长正文。
+    SideEffect {
+        inspectedProfile?.let { retainedProfile = it }
+        editorDraft?.let { retainedDraft = it }
+        deleteTargetProfile?.let { retainedDeleteTarget = it }
+    }
 
     val onToggleSubagent: (Boolean) -> Unit = { checked ->
         val targetPrefs = agentPrefs
@@ -378,11 +384,15 @@ internal fun SubagentSettingsScreen(
                         visible = inspectedProfile != null,
                         title = currentProfile?.name.orEmpty(),
                         onDismissRequest = { inspectedProfile = null },
+                        // 正文自己滚动，删除 / 编辑固定在面板底部；没有嵌套模糊菜单，不录整窗源。
+                        scrollableContent = false,
+                        recordWindowBackdrop = false,
                     ) {
                         if (currentProfile != null) {
                             SubagentProfileDetailContent(
                                 profile = currentProfile,
                                 contentPadding = PaddingValues(0.dp),
+                                pinnedActions = true,
                                 onEdit = if (!currentProfile.builtin) {
                                     { onStartEditProfile(currentProfile) }
                                 } else {
@@ -802,8 +812,36 @@ private fun SubagentProfileDetailContent(
     contentPadding: PaddingValues,
     onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    /** COUI 详情面板：正文自己滚，删除 / 编辑固定贴在面板下沿，与远端模型导入面板一致。 */
+    pinnedActions: Boolean = false,
 ) {
     val uiStyle = LocalUiStyle.current
+    if (pinnedActions && uiStyle == AppearanceUiStyle.COUI) {
+        Column(modifier = Modifier.fillMaxWidth().heightIn(max = rememberOverlaySheetMaxHeight())) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = CouiDialogDefaults.contentPadding, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                SubagentProfileDetailBody(profile)
+            }
+            if (onEdit != null || onDelete != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CouiDialogDefaults.contentPadding)
+                        .padding(top = 10.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SubagentProfileDetailActions(uiStyle, onEdit, onDelete)
+                }
+            }
+        }
+        return
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -820,87 +858,104 @@ private fun SubagentProfileDetailContent(
             ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = profile.summaryRes?.let { stringResource(it) } ?: profile.summary,
-            style = MiuixTheme.textStyles.body1,
-            fontWeight = FontWeight.Medium,
-            color = MiuixTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = if (profile.builtin) profile.whenToUse else profile.roleInstruction,
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = stringResource(R.string.subagent_settings_tools_label),
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                profile.toolHighlights.forEach { toolName ->
-                    Box(
-                        modifier = Modifier
-                            .squircleSurface(
-                                color = MiuixTheme.colorScheme.surfaceContainer,
-                                cornerRadius = 8.dp,
-                            )
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = toolName,
-                            style = MiuixTheme.textStyles.footnote2.copy(fontFamily = FontFamily.Monospace),
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                }
-            }
-        }
+        SubagentProfileDetailBody(profile)
         if (onEdit != null || onDelete != null) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (onDelete != null) {
-                    if (uiStyle == AppearanceUiStyle.COUI) {
-                        CouiButton(
-                            text = stringResource(R.string.action_delete),
-                            onClick = onDelete,
-                            role = CouiButtonRole.Destructive,
-                            modifier = Modifier.weight(1f),
+                SubagentProfileDetailActions(uiStyle, onEdit, onDelete)
+            }
+        }
+    }
+}
+
+/** 详情正文：摘要、角色说明与工具标签。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubagentProfileDetailBody(profile: SubagentProfile) {
+    Text(
+        text = profile.summaryRes?.let { stringResource(it) } ?: profile.summary,
+        style = MiuixTheme.textStyles.body1,
+        fontWeight = FontWeight.Medium,
+        color = MiuixTheme.colorScheme.onSurface,
+    )
+    Text(
+        text = if (profile.builtin) profile.whenToUse else profile.roleInstruction,
+        style = MiuixTheme.textStyles.body2,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.subagent_settings_tools_label),
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            profile.toolHighlights.forEach { toolName ->
+                Box(
+                    modifier = Modifier
+                        .squircleSurface(
+                            color = MiuixTheme.colorScheme.surfaceContainer,
+                            cornerRadius = 8.dp,
                         )
-                    } else {
-                        TextButton(
-                            text = stringResource(R.string.action_delete),
-                            onClick = onDelete,
-                            colors = ButtonDefaults.textButtonColors(
-                                textColor = StatusError,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                if (onEdit != null) {
-                    if (uiStyle == AppearanceUiStyle.COUI) {
-                        CouiButton(
-                            text = stringResource(R.string.action_edit),
-                            onClick = onEdit,
-                            role = CouiButtonRole.Primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        TextButton(
-                            text = stringResource(R.string.action_edit),
-                            onClick = onEdit,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = toolName,
+                        style = MiuixTheme.textStyles.footnote2.copy(fontFamily = FontFamily.Monospace),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
             }
+        }
+    }
+}
+
+/** 详情操作按钮：删除 + 编辑，按当前样式给出对应控件。 */
+@Composable
+private fun RowScope.SubagentProfileDetailActions(
+    uiStyle: AppearanceUiStyle,
+    onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+) {
+    if (onDelete != null) {
+        if (uiStyle == AppearanceUiStyle.COUI) {
+            CouiButton(
+                text = stringResource(R.string.action_delete),
+                onClick = onDelete,
+                role = CouiButtonRole.Destructive,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            TextButton(
+                text = stringResource(R.string.action_delete),
+                onClick = onDelete,
+                colors = ButtonDefaults.textButtonColors(
+                    textColor = StatusError,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+    if (onEdit != null) {
+        if (uiStyle == AppearanceUiStyle.COUI) {
+            CouiButton(
+                text = stringResource(R.string.action_edit),
+                onClick = onEdit,
+                role = CouiButtonRole.Primary,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            TextButton(
+                text = stringResource(R.string.action_edit),
+                onClick = onEdit,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

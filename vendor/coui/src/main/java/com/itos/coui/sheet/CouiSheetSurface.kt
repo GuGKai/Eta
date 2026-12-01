@@ -77,8 +77,10 @@ internal fun CouiSheetSurface(
         result
     } else null
     val contour = LocalCouiContourGlowEnabled.current
-    val edge = remember(material != null, contour) {
-        if (material != null && contour && Build.VERSION.SDK_INT >= 33) CouiContour(style = CouiContourStyle.Panel) else null
+    // fork: 轮廓光只看全局开关，不再跟 material 绑定。Eta 的 sheet 关掉模糊与混色改用不透明纯色底，
+    // 边缘的描边与内发光仍需保留，否则面板会退化成一整块没有边界的色块。
+    val edge = remember(contour) {
+        if (contour && Build.VERSION.SDK_INT >= 33) CouiContour(style = CouiContourStyle.Panel) else null
     }
     val edgePaint = remember(edge) { edge?.let { Paint(Paint.ANTI_ALIAS_FLAG) } }
     Layout(modifier = modifier.drawWithCache {
@@ -99,11 +101,15 @@ internal fun CouiSheetSurface(
         }
     }, content = {
         // 材质区域用 PixelOffset 半径；背景采样层保留完整、未裁剪的纯表面。
-        Box(Modifier.graphicsLayer().drawWithCache {
+        val shapeLayer = Modifier.graphicsLayer().drawWithCache {
             val radius = CouiSheetDefaults.cornerRadius.toPx()
             val path = sheetPath(size, if (blur != null) radius.toInt().toFloat() else radius)
             onDrawWithContent { clipPath(path) { this@onDrawWithContent.drawContent() } }
-        }.couiBackdrop(surfaceBackdrop).drawWithCache {
+        }
+        // fork: 采样源只服务于模糊材质。没有模糊时继续把面板内容录一遍离屏层是纯浪费，
+        // 打开 / 关闭动画每帧都要重录一整块面板（长文本很贵），这里直接不挂。
+        val surfaceLayer = if (blur != null) shapeLayer.couiBackdrop(surfaceBackdrop) else shapeLayer
+        Box(surfaceLayer.drawWithCache {
             val window = if (blur != null) windowCoordinates() else null
             val panel = if (blur != null) panelCoordinates() else null
             if (Build.VERSION.SDK_INT >= 33 && blur != null && materialLayer != null &&

@@ -2,8 +2,7 @@ package io.github.mangi.eta.ui.components.coui
 
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
@@ -22,8 +21,10 @@ import com.itos.coui.theme.CouiTheme
  * 2. 面板必须常驻组合才能播完退场动画，所以关闭一律走 [onDismissRequest]，
  *    由调用方把外部状态置为 false，而不是让库自己改 state（否则外部状态不同步、面板会关不掉）。
  *
- * 材质与窗口背景源走库的默认值：API 33+ 且外层已装 `ProvideCouiMenuBackdrop`
- * （见 `AgentAppTheme`）时自动启用模糊材质与轮廓光。
+ * 面板不使用库的模糊材质（`material = null`）：背景直接取不透明 surface 纯色，
+ * 既没有整窗 backdrop 录制，也没有离屏层、混色 RenderEffect 与抖动。底图既已不透明，
+ * 混色只是把同一个常量色再算一遍，结果仍是单一颜色，没必要付这趟 shader。
+ * 边缘的轮廓光不受影响，见 `CouiSheetSurface` 里对 `edge` 的 fork 说明。
  */
 @Composable
 internal fun CouiSheetPanel(
@@ -35,18 +36,27 @@ internal fun CouiSheetPanel(
     heightFraction: Float? = null,
     /** 正文自带 `LazyColumn` / `verticalScroll` 时必须传 false，避免双层纵向滚动冲突。 */
     scrollableContent: Boolean = true,
+    /** 面板内还要打开需要窗口采样的 COUI 菜单时保持 true；普通列表/详情传 false。 */
+    recordWindowBackdrop: Boolean = true,
     /** 需要提交动作的面板（如远程模型导入）才传顶部按钮，其余保持无按钮形态。 */
     leadingButton: CouiSheetButton? = null,
     trailingButton: CouiSheetButton? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val visibleState = remember { mutableStateOf(visible) }
-    visibleState.value = visible
+    val visibleState = rememberUpdatedState(visible)
     BottomSheet(
         modifier = modifier,
         visible = visibleState,
         onDismissRequest = onDismissRequest,
         dark = CouiTheme.isDark,
+        // 关掉库的模糊材质：默认值 `CouiSheetDefaults.material()` 是 blurRadius = 400 的
+        // 16 档 Fast Kawase（11 层离屏 + 全窗口分辨率 backdrop 录制），面板每帧还要把内容
+        // 录进离屏层再套混色 / 抖动 RenderEffect。实测打开动画单帧 GPU 6.5–9.7ms（峰值 18–20ms），
+        // 120Hz 的 8.33ms 预算装不下，帧间隔被拉到 24.9 / 33.2 / 41.2 / 49.5ms，首帧合成 ~56ms。
+        // 传 null 后背景走 `drawRect(colors.surface)` 不透明纯色：无整窗采样、无离屏层、无 shader，
+        // 面板就是一整块单一颜色的底，轮廓光由库侧独立绘制。
+        material = null,
+        recordWindowBackdrop = recordWindowBackdrop,
         sheetHeight = heightFraction?.let { LocalConfiguration.current.screenHeightDp.dp * it },
         showDragHandle = true,
         scrollableContent = scrollableContent,
