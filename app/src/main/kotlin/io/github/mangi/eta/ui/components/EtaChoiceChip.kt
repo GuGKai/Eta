@@ -118,7 +118,9 @@ internal fun EtaChoiceChip(
                 targetValue = if (selected) {
                     MiuixTheme.colorScheme.primary.copy(alpha = selectedAlpha)
                 } else {
-                    MiuixTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.20f else 0.16f)
+                    // fork：未选中底色与回答底部「参考来源」胶囊同一档（浅 6% 黑、深 12% 白）。
+                    // 原先 onSurface 16%/20% 比它深一档，同屏两个胶囊一深一浅。
+                    if (isDark) Color(0x1FFFFFFF) else Color(0x0F000000)
                 },
                 animationSpec = tween(durationMillis = 160),
                 label = "choice_chip_container",

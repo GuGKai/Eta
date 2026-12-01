@@ -30,7 +30,9 @@ import androidx.room.migration.Migration
         ScheduledTaskEntity::class,
         ScheduledTaskRunEntity::class,
     ],
-    version = 45,
+    // fork 本地版本号在上游基础上继续递增：上游 4.0.1 的 30→31（sources_json）由
+    // EtaDatabaseMigrations.MIGRATION_45_46 吸收，不在这里注册，避免与本地 30→31 重复。
+    version = 46,
     exportSchema = false,
 )
 internal abstract class EtaDatabase : RoomDatabase() {
@@ -80,7 +82,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_28_29,
                         MIGRATION_29_30,
                     )
-                    // fork 本地新增迁移链 30 → 45：定义见 EtaDatabaseMigrations.kt，避免改动上游迁移清单。
+                    // fork 本地新增迁移链 30 → 46：定义见 EtaDatabaseMigrations.kt，避免改动上游迁移清单。
                     .addMigrations(*EtaDatabaseMigrations.ALL.toTypedArray())
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }

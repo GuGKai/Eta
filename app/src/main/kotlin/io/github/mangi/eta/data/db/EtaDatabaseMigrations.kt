@@ -1,7 +1,7 @@
 package io.github.mangi.eta.data.db
 
-// fork 本地功能抽离，避免与上游冲突：EtaDatabase.kt 只保留 version = 45 与注册入口。
-// 本文件承载 fork 新增的迁移链 30 → 45 以及列探测辅助函数；迁移逻辑与搬迁前逐字一致。
+// fork 本地功能抽离，避免与上游冲突：EtaDatabase.kt 只保留 version = 46 与注册入口。
+// 本文件承载 fork 新增的迁移链 30 → 46 以及列探测辅助函数；迁移逻辑与搬迁前逐字一致。
 
 import androidx.room.migration.Migration
 
@@ -245,6 +245,19 @@ internal object EtaDatabaseMigrations {
         }
     }
 
+    /**
+     * 45 → 46：消息表加「回答参考来源」列（吸收上游 4.0.1 的 30→31）。
+     *
+     * 上游把 sources_json 放在它的 MIGRATION_30_31 里，与本地的 30→31（round_duration_ms）
+     * 同名不同体，绝不能两条共存。本地 v45 设备直接走本条补列；装过上游 4.0.1 的库
+     * 该列已存在，columnExists 守卫下本条是空操作。
+     */
+    internal val MIGRATION_45_46 = Migration(45, 46) { database ->
+        if (!database.columnExists("conversation_messages", "sources_json")) {
+            database.execSQL("ALTER TABLE conversation_messages ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'")
+        }
+    }
+
     /** 43 → 44：加两列承载「模型提问卡片」及其已答内容。旧库逐列补齐，可重复执行。 */
     internal val MIGRATION_43_44 = Migration(43, 44) { database ->
         if (!database.columnExists("conversation_messages", "ask_json")) {
@@ -277,6 +290,7 @@ internal object EtaDatabaseMigrations {
         MIGRATION_42_43,
         MIGRATION_43_44,
         MIGRATION_44_45,
+        MIGRATION_45_46,
     )
 }
 

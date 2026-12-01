@@ -68,6 +68,12 @@ data class UserMessageUi(
 ) : AgentChatMessageUi
 
 @Immutable
+data class MessageSourceUi(
+    val url: String,
+    val title: String = "",
+)
+
+@Immutable
 data class AgentMessageUi(
     override val id: String,
     val content: String,
@@ -81,8 +87,6 @@ data class AgentMessageUi(
     val roundCost: Double? = null,
     /** 本轮用时（用户发出消息 → 整轮结束）；老消息为 null，底部操作栏不显示这一项。 */
     val roundDurationMs: Long? = null,
-    /** 仅当前内存会话展示，不进入消息存储、归档与导出。 */
-    val searchSuggestionsHtml: List<String> = emptyList(),
     /**
      * 回答末尾的下一步建议；已从正文剥离，仅当前内存会话展示，
      * 不进入消息存储、归档与导出（重开会话后消失）。
@@ -98,6 +102,8 @@ data class AgentMessageUi(
      * 仅当前内存会话展示，不进入消息存储、归档与导出（重开会话时由工具消息里的 command 回放）。
      */
     val declaredDeliverables: List<FileArtifactUi>? = null,
+    /** 上游 4.0.1：回答末尾的参考来源列表（Gemini/OpenAI 托管搜索与本地 web 工具合并去重）。 */
+    val sources: List<MessageSourceUi> = emptyList(),
 ) : AgentChatMessageUi
 
 enum class SystemNoticeCode(val wireValue: String) {

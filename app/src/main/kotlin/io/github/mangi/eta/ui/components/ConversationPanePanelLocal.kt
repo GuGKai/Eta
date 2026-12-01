@@ -16,9 +16,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -136,12 +138,16 @@ import io.github.mangi.eta.ui.model.ConversationSummaryUi
 import io.github.mangi.eta.ui.model.ConversationWorkspaceUi
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withTimeoutOrNull
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.RadioButton as MiuixRadioButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.glass.GlassPopup
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.glass.Delete
@@ -397,19 +403,21 @@ internal fun ConversationPaneWorkspaceChips(
         )
     }
 
-    // MIUIX：长按 chip 用 Miuix 玻璃菜单，与会话行的 GlassPopup 同一套。
-    // show 必须由 false 翻到 true，GlassPopup 才会跑展开动画；直接写死 true 就是「首帧全展开」，
+    // MIUIX：长按 chip 用 Miuix 玻璃菜单，与会话行的 GlassDropdownPopup 同一套。
+    // show 必须由 false 翻到 true，弹层才会跑展开动画；直接写死 true 就是「首帧全展开」，
     // 看起来像没有动画。
     if (!isCoui) {
+        // 兜底 backdrop：页面/场景 backdrop 缺失时弹层会退化成「无模糊」，退场就只剩一个清晰的
+        // 半透明壳在缩小。抓一层本层背景兜住，保证进/退场都有模糊。
+        val fallbackBackdrop = rememberLayerBackdrop()
         TopLayer {
-            GlassPopup(
+            GlassDropdownPopup(
                 show = miuixMenuVisible,
-                onDismissRequest = {
-                    miuixMenuVisible = false
-                    miuixMenuWorkspace = null
-                },
+                // 退场动画期间不能把内容置空：置空会让弹层只剩空壳在缩小，
+                // 看到的正是「清晰的缩小弹窗」而不是渐隐。内容留到下次长按再覆盖。
+                onDismissRequest = { miuixMenuVisible = false },
                 anchorBounds = miuixMenuBounds,
-                backdrop = currentGlassOverlayBackdrop(),
+                backdrop = currentGlassOverlayBackdrop() ?: fallbackBackdrop,
             ) {
                 val target = miuixMenuWorkspace
                 if (target != null) {
@@ -417,7 +425,6 @@ internal fun ConversationPaneWorkspaceChips(
                         text = renameLabel,
                         onClick = {
                             miuixMenuVisible = false
-                            miuixMenuWorkspace = null
                             onRenameWorkspace(target)
                         },
                     )
@@ -425,7 +432,6 @@ internal fun ConversationPaneWorkspaceChips(
                         text = deleteLabel,
                         onClick = {
                             miuixMenuVisible = false
-                            miuixMenuWorkspace = null
                             onDeleteWorkspace(target)
                         },
                     )
@@ -996,12 +1002,14 @@ internal fun WorkspaceRow(
             AppearanceUiStyle.MIUIX -> {
                 val renameText = stringResource(R.string.local_action_rename_workspace)
                 val deleteText = stringResource(R.string.local_action_delete_workspace)
+                val fallbackBackdrop = rememberLayerBackdrop()
                 TopLayer {
-                    GlassPopup(
+                    // 与会话行／工作区 chip 一样走设置页那套玻璃下拉动画。
+                    GlassDropdownPopup(
                         show = showActionMenu,
                         onDismissRequest = { showActionMenu = false },
                         anchorBounds = rowBounds,
-                        backdrop = currentGlassOverlayBackdrop(),
+                        backdrop = currentGlassOverlayBackdrop() ?: fallbackBackdrop,
                     ) {
                         GlassPopupItem(
                             text = renameText,
@@ -1169,10 +1177,14 @@ internal fun WorkspaceMoveDialog(
             targets.addAll(workspaces)
         }
     }
-    // 行高固定（48dp 行 + 1px 分隔线），换位按整行步进判断。
-    val rowStepPx = with(LocalDensity.current) {
+    // COUI 行高固定（48dp 行 + 1px 分隔线），换位按整行步进判断；
+    // MIUIX 的行高由 BasicComponent 自己决定，直接用首行实测高度，不按经验值估。
+    val uiStyle = LocalUiStyle.current
+    val couiRowStepPx = with(LocalDensity.current) {
         (CouiPageDefaults.rowMinHeight + CouiPageDefaults.dividerHeight).toPx().coerceAtLeast(1f)
     }
+    var miuixRowHeightPx by remember { mutableFloatStateOf(0f) }
+    val rowStepPx = if (uiStyle == AppearanceUiStyle.COUI) couiRowStepPx else miuixRowHeightPx
     val haptics = LocalHapticFeedback.current
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -1185,6 +1197,7 @@ internal fun WorkspaceMoveDialog(
 
     fun dragReorderBy(id: String, delta: Float) {
         if (draggingId != id) return
+        if (rowStepPx <= 0f) return
         dragOffsetY += delta
         val from = targets.indexOfFirst { it.id == id }
         if (from < 0) return
@@ -1277,7 +1290,7 @@ internal fun WorkspaceMoveDialog(
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (targets.isEmpty() && !canRemove) {
                     Text(
@@ -1287,12 +1300,33 @@ internal fun WorkspaceMoveDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                targets.forEach { workspace ->
-                    TextButton(
-                        text = workspace.name,
-                        onClick = { onMove(workspace.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                if (targets.isNotEmpty()) {
+                    // 与设置页同规格：分类列表收进一张 Card，行用 BasicComponent，行尾单选圆点标出当前分类。
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            targets.forEach { workspace ->
+                                val selected = workspace.id == conversation.workspaceId
+                                key(workspace.id) {
+                                    MiuixWorkspaceMoveRow(
+                                        text = workspace.name,
+                                        selected = selected,
+                                        dragging = draggingId == workspace.id,
+                                        dragOffsetPx = if (draggingId == workspace.id) dragOffsetY else 0f,
+                                        onDragStart = { beginReorderDrag(workspace.id) },
+                                        onDragDelta = { delta -> dragReorderBy(workspace.id, delta) },
+                                        onDragEnd = { finishReorderDrag() },
+                                        onHeightChange = { height -> miuixRowHeightPx = height.toFloat() },
+                                        // 点当前分类只收弹窗，点别的分类直接落库并收起（与 COUI 侧一致）。
+                                        onClick = { if (selected) onDismiss() else onMove(workspace.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 if (canRemove) {
                     DialogActions(
@@ -1352,17 +1386,11 @@ private fun WorkspaceMoveOptionRow(
             color = if (dragging) CouiTheme.colorScheme.surface else Color.Transparent,
             shape = RoundedCornerShape(12.dp),
         )
-        .pointerInput(Unit) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = { onDragStart() },
-                onDrag = { change, dragAmount ->
-                    change.consume()
-                    onDragDelta(dragAmount.y)
-                },
-                onDragEnd = { onDragEnd() },
-                onDragCancel = { onDragEnd() },
-            )
-        }
+        .longPressDragReorder(
+            onDragStart = onDragStart,
+            onDragDelta = onDragDelta,
+            onDragEnd = onDragEnd,
+        )
         .couiButtonFeedback(dark, source, true, list = true)
         .selectable(
             selected = selected,
@@ -1400,6 +1428,106 @@ private fun WorkspaceMoveOptionRow(
         Divider(
             startIndent = CouiIconDividerIndent,
             endIndent = CouiPageDefaults.rowPadding,
+        )
+    }
+}
+
+/**
+ * 长按拖动换位手势，两种外观共用。
+ *
+ * 关键点：整套手势跑在 Initial 阶段，赶在行内点击/滚动之前拿到指针。短按期间一粒事件都不消费，
+ * 点击、滚动照常；只有按住超过系统长按时长才接管，接管后消费事件，避免拖动同时触发点击或滚动。
+ */
+@Composable
+private fun Modifier.longPressDragReorder(
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+): Modifier {
+    // 手势协程里不能直接引用会随组合变化的 lambda，用 rememberUpdatedState 取最新一份。
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val haptics = LocalHapticFeedback.current
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // 长按时长内抬手或被打断（比如开始滚动）就当普通按压，什么都不做。
+            var releasedBeforeLongPress = false
+            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                releasedBeforeLongPress = true
+            }
+            if (releasedBeforeLongPress) return@awaitEachGesture
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            currentOnDragStart()
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                    change.consume()
+                    break
+                }
+                val delta = change.positionChange().y
+                if (delta != 0f) currentOnDragDelta(delta)
+                change.consume()
+            }
+            currentOnDragEnd()
+        }
+    }
+}
+
+/**
+ * MIUIX 下的「移动到工作区」分类行。
+ *
+ * 外观沿用设置页规格：BasicComponent 自带 16dp 内边距与按压反馈，行尾是单选圆点；
+ * 外层叠一层长按拖动——手势跑在 Initial 阶段，短按完全不消费事件、照常走整行点击，
+ * 只有按住超过系统长按时长才接管指针并开始换位，不会和列表滚动、行点击抢。
+ */
+@Composable
+private fun MiuixWorkspaceMoveRow(
+    text: String,
+    selected: Boolean,
+    dragging: Boolean,
+    dragOffsetPx: Float,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onHeightChange: (Int) -> Unit,
+    onClick: () -> Unit,
+) {
+    val currentOnHeightChange by rememberUpdatedState(onHeightChange)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (dragging) 1f else 0f)
+            .onSizeChanged { currentOnHeightChange(it.height) }
+            .longPressDragReorder(
+                onDragStart = onDragStart,
+                onDragDelta = onDragDelta,
+                onDragEnd = onDragEnd,
+            )
+            .graphicsLayer {
+                if (dragging) {
+                    translationY = dragOffsetPx
+                    scaleX = 1.02f
+                    scaleY = 1.02f
+                    shadowElevation = 12.dp.toPx()
+                    shape = RoundedCornerShape(12.dp)
+                }
+            }
+            // 行本身透明，浮起拖动时要自带底色，否则下面的行会透上来。
+            .background(
+                color = if (dragging) MiuixTheme.colorScheme.surface else Color.Transparent,
+                shape = RoundedCornerShape(12.dp),
+            ),
+    ) {
+        BasicComponent(
+            title = text,
+            endActions = {
+                MiuixRadioButton(selected = selected, onClick = null)
+            },
+            onClick = onClick,
         )
     }
 }

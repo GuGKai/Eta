@@ -184,7 +184,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.glass.GlassPopup
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import androidx.compose.material.icons.outlined.Delete
@@ -1064,7 +1064,9 @@ private fun ConversationHistoryRow(
             AppearanceUiStyle.MIUIX -> {
                 val overlayBackdrop = currentGlassOverlayBackdrop() ?: miuixBackdrop
                 TopLayer {
-                    GlassPopup(
+                    // 与设置页「默认思考强度」同一个玻璃下拉：曲线、渐显渐隐和退场节奏一致。
+                    // GlassPopup 是另一套位移/缩放动画，长按菜单看起来会跟设置页不一样。
+                    GlassDropdownPopup(
                         show = showActionMenu,
                         onDismissRequest = { showActionMenu = false },
                         anchorBounds = popupAnchorBounds,

@@ -151,6 +151,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.eta.ui.components.AskQuestionCardView
 import io.github.mangi.eta.ui.components.CharacterAvatar
 import io.github.mangi.eta.ui.components.ChatImagePreviewer
+import io.github.mangi.eta.ui.components.coui.CouiMessageSourcesPill
 import io.github.mangi.eta.ui.components.EtaChoiceChip
 import io.github.mangi.eta.ui.components.LocalChatImagePreviewer
 import io.github.mangi.eta.ui.components.LocalRoleplayChat
@@ -880,8 +881,27 @@ private fun AgentMessageBlock(
             }
         }
 
-        message.searchSuggestionsHtml.forEach { html ->
-            SearchSuggestionsView(html = html, modifier = Modifier.padding(top = 8.dp))
+        AnimatedVisibility(
+            visible = !message.isStreaming &&
+                message.sources.isNotEmpty() &&
+                revealComplete,
+            enter = fadeIn(tween(160)) + expandVertically(tween(160), expandFrom = Alignment.Top),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(120), shrinkTowards = Alignment.Top),
+        ) {
+            // fork：来源胶囊按主题分流，COUI 侧用 ui/components/coui 的 COUI 版。
+            if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
+                CouiMessageSourcesPill(
+                    messageId = message.id,
+                    sources = message.sources,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                )
+            } else {
+                MessageSourcesPill(
+                    messageId = message.id,
+                    sources = message.sources,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                )
+            }
         }
 
         message.askCard?.let { card ->

@@ -78,7 +78,9 @@ internal fun AskQuestionCardView(
     val chipColor = if (dark) colors.card.compositeOver(colors.background) else Color(0x0D000000)
     // 选项卡向设置页选项列表看齐：深色下容器直接用列表项的卡片色（colors.card），
     // 选中项比它亮一档，留出可见的选中块；浅色沿用 COUI 分段控件默认值。
-    val segmentColor = if (dark) colors.card else Color(0x14000000)
+    // fork：分段容器色与回答底部「来源胶囊」同色（CouiMessageSourcesPill 用 containerColor = 浅 6% 黑、深 12% 白），
+    // COUI/MIUIX 两侧统一取这一档，避免提问卡比胶囊亮或暗。
+    val segmentColor = if (dark) Color(0x1FFFFFFF) else Color(0x0F000000)
     val indicatorColor = if (dark) Color(0x26FFFFFF) else Color(0xEEFFFFFF)
 
     val settledAnswer = answeredText?.takeIf { it.isNotBlank() }

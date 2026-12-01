@@ -28,7 +28,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import io.github.mangi.eta.agent.runtime.AgentRuntimeSession
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
-import io.github.mangi.eta.agent.runtime.SearchSuggestionsPayload
 import io.github.mangi.eta.agent.runtime.archive.recoveryProjection
 import io.github.mangi.eta.agent.runtime.archive.replayProjection
 
@@ -36,6 +35,26 @@ import io.github.mangi.eta.agent.runtime.archive.replayProjection
 // Wire/image transport does not need EtaApp's background database/automation workers.
 @Config(sdk = [34, 36], application = android.app.Application::class)
 class AgentRuntimeWireTest {
+    @Test
+    fun legacySearchSuggestionsEventsAreIgnoredAndBlockSourcesRoundTrip() {
+        assertNull(AgentEventJsonCodec.decode("""{"type":"search_suggestions","round":2,"index":4,"html":"忽略"}"""))
+        val sources = listOf(
+            io.github.mangi.eta.agent.model.format.CitationSource("https://example.com/a", "来源 A"),
+            io.github.mangi.eta.agent.model.format.CitationSource("https://example.com/b", "来源 B"),
+        )
+        val blockEnd = AgentEvent.AssistantBlockEnd(
+            round = 1,
+            kind = AgentEvent.AssistantBlockKind.TEXT,
+            index = 0,
+            contentChars = 4,
+            sources = sources,
+        )
+        val decoded = AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(blockEnd)) as AgentEvent.AssistantBlockEnd
+        assertEquals(sources, decoded.sources)
+        val jsonDecoded = AgentEventJsonCodec.decode(AgentEventJsonCodec.encode(blockEnd)) as AgentEvent.AssistantBlockEnd
+        assertEquals(sources, jsonDecoded.sources)
+    }
+
     @Test
     fun oauthWireCarriesOnlyAuthenticationModeAndDropsLegacySecrets() {
         val request = AgentRuntimeWire.RunRequest(

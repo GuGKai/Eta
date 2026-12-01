@@ -153,7 +153,7 @@ class AgentModelPickerProjectorTest {
             state.filterGroups("deepseek r2").flatMap { it.models }.map { it.id },
         )
         assertEquals(emptyList<AgentModelProviderGroupUi>(), state.filterGroups("claude"))
-        assertEquals(3, state.modelCount)
+        assertEquals(3, state.providerGroups.sumOf { it.models.size })
     }
 
     @Test

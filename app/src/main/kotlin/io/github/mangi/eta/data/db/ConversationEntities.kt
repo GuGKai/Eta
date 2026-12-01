@@ -175,4 +175,6 @@ internal data class ConversationMessageEntity(
     @ColumnInfo(name = "ask_json", defaultValue = "''") val askJson: String = "",
     /** 用户已经提交的答案原文（不含给模型的引导语），用于回显与去重。 */
     @ColumnInfo(name = "ask_answer") val askAnswer: String? = null,
+    /** 上游 4.0.1 新增：回答参考来源列表（JSON）。迁移见 EtaDatabaseMigrations.MIGRATION_45_46。 */
+    @ColumnInfo(name = "sources_json", defaultValue = "'[]'") val sourcesJson: String = "[]",
 )
