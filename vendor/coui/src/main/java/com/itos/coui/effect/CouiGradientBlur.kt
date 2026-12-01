@@ -216,7 +216,7 @@ private class GradientBackdropNode(
     override fun configureEffects(scope: CouiBackdropEffectScope) {
         val density = scope.recordingDensity
         val current = renderer?.takeIf { rendererDensity == density }
-            ?: CouiGradientRenderer(fadeHeightPx, referenceBlurRadiusPx, gradientSpeed, density, passes, tint != null).also {
+            ?: CouiGradientRenderer(fadeHeightPx, referenceBlurRadiusPx, gradientSpeed, density, passes).also {
                 renderer = it
                 rendererDensity = density
             }
@@ -237,11 +237,18 @@ private class CouiGradientRenderer(
     private val gradientSpeed: Float?,
     private val density: Density,
     private val passes: List<GraphicsLayer>,
-    hasTint: Boolean,
 ) {
     private val kernelRadius = gradientKernelRadius(referenceBlurRadiusPx)
+    // 横纵两遍共用同一份源; 非着色那一遍保持构造时写入的直通默认值。
     private val shaders = List(2) { index ->
-        RuntimeShader(gradientGaussianShader(kernelRadius, gradientSpeed, hasTint && index == 1)).apply {
+        RuntimeShader(GradientGaussianShader).apply {
+            setIntUniform("in_blurRadius", kernelRadius)
+            setIntUniform("gradientMode", if (gradientSpeed == null) 0 else 1)
+            setFloatUniform("gradientSpeed", gradientSpeed ?: 1f)
+            setColorUniform("tintColor", Color.Transparent.toColorLong())
+            setFloatUniform("tintBounds", 0f, 1f)
+            setFloatUniform("backgroundOpacity", 1f)
+            setIntUniform("darkTint", 0)
             setFloatUniform(
                 "in_blurOffset",
                 if (index == 0) BlurOffsetPx else 0f,
@@ -308,9 +315,13 @@ private class CouiGradientRenderer(
     }
 }
 
+// 卷积循环上界必须是编译期常量才能展开; 取 40 覆盖 density 4.0 下的最大核半径 39。
+private const val MaxGradientKernelRadius = 40
+
 // 将宿主的参考半径换算为 COUI 核: 原权重 sigma=radius/3, 采样间距为 2px。
 private fun gradientKernelRadius(referenceBlurRadiusPx: Float): Int =
     ceil((referenceBlurRadiusPx * SigmaScale + 0.5f) * 3f / BlurOffsetPx).toInt()
+        .coerceIn(0, MaxGradientKernelRadius)
 
 // 覆盖最大采样偏移和线性插值的外沿, 不让边界 Clamp 进入可见区域。
 private fun gradientPadding(kernelRadius: Int): Float = kernelRadius * BlurOffsetPx + 1f
@@ -335,61 +346,6 @@ private const val GradientNoiseShader = """
         return fract(magicNumbers.z * fract(dot(coord, magicNumbers.xy)));
     }
 """
-
-// libhwui.so: OplusGradientGaussianBlurEffect::make_blur_effect, 保留整数半径、权重和剩余中心权重。
-private fun gradientGaussianShader(kernelRadius: Int, gradientSpeed: Float?, tint: Boolean): String = """
-    const int in_blurRadius = $kernelRadius;
-    const float PI = 3.1415926;
-    uniform shader child;
-    uniform float2 inputSize;
-    uniform float gradientTop;
-    uniform float gradientHeight;
-    uniform float in_random;
-    uniform half2 in_blurOffset;
-
-    float4 sampleChild(float2 coord) {
-        return child.eval(clamp(coord, float2(0.5), inputSize - 0.5));
-    }
-
-    float getWeight(int i, int radius) {
-        float sigma = float(radius) / 3.0;
-        float value = (1.0 / sqrt(2.0 * PI * sigma * sigma))
-            * exp(float(-i * i) / (2.0 * sigma * sigma + 0.00000001));
-        return clamp(value, 0.0, 1.0);
-    }
-
-    $GradientNoiseShader
-
-    float4 blur(float2 coord) {
-        float4 c = sampleChild(coord);
-        ${gradientPosition(gradientSpeed)}
-        int radius = int(float(in_blurRadius) * ratio);
-        if (radius <= 1) return c;
-        // 卷积结果恢复中心 alpha 后恒为零; 保留清晰端直通, 不截断低但非零的覆盖率。
-        if (c.a == 0.0) return float4(0.0);
-        float2 offset = float2(0.0);
-        float sumWeight = 0.0;
-        // 颜色累加与覆盖率归一保持 float，避免 half 舍入随整数半径形成横向色带。
-        float4 finalColor = float4(0.0);
-        for (int i = 1; i <= in_blurRadius; i++) {
-            if (i > radius) break;
-            float weight = getWeight(i, radius);
-            offset.x = min(in_blurOffset.x, float(radius)) * float(i);
-            offset.y = min(in_blurOffset.y, float(radius)) * float(i);
-            finalColor += sampleChild(coord - offset) * weight;
-            finalColor += sampleChild(coord + offset) * weight;
-            sumWeight += 2.0 * weight;
-        }
-        finalColor += c * (1.0 - sumWeight);
-        // 屏幕外没有页面采样; 恢复有效颜色但不扩张中心覆盖度, 避免顶边变暗或补成不透明。
-        if (finalColor.a <= 0.0) return float4(0.0);
-        finalColor = float4(finalColor.rgb * (c.a / finalColor.a), c.a);
-        float noise = interleavedGradientNoise(coord + in_random) - 0.5;
-        finalColor.rgb = clamp(finalColor.rgb + noise * c.a / 200.0, float3(0.0), float3(c.a));
-        return finalColor;
-    }
-    ${if (tint) TintOutputShader else "half4 main(float2 coord) { return half4(blur(coord)); }"}
-""".trimIndent()
 
 // 在纵向模糊末尾按 SrcOver 合成遮罩，再抖动待写入的颜色，避免 8 位舍入把整行压成同色。
 private const val TintOutputShader = """
@@ -422,3 +378,74 @@ private const val TintOutputShader = """
         return half4(result);
     }
 """
+
+// 全应用只保留一份卷积 program: 核半径、渐隐曲线、着色三处变体全部改为 uniform。
+// 循环上界固定为编译期常量以保留展开, 运行时靠 break 提前退出, 逐像素语义与原实现一致。
+private val GradientGaussianShader = """
+    const int kMaxBlurRadius = $MaxGradientKernelRadius;
+    const float PI = 3.1415926;
+    uniform shader child;
+    uniform float2 inputSize;
+    uniform float gradientTop;
+    uniform float gradientHeight;
+    uniform float in_random;
+    uniform half2 in_blurOffset;
+    uniform int in_blurRadius;
+    uniform int gradientMode;
+    uniform float gradientSpeed;
+
+    // tintColor / tintBounds / backgroundOpacity / darkTint 由末尾拼接的
+    // TintOutputShader 统一声明；这里不能重复声明，否则 AGSL 会报
+    // "symbol 'tintColor' was already defined" 并在 RuntimeShader 构造时抛异常。
+
+    float4 sampleChild(float2 coord) {
+        return child.eval(clamp(coord, float2(0.5), inputSize - 0.5));
+    }
+
+    float getWeight(int i, int radius) {
+        float sigma = float(radius) / 3.0;
+        float value = (1.0 / sqrt(2.0 * PI * sigma * sigma))
+            * exp(float(-i * i) / (2.0 * sigma * sigma + 0.00000001));
+        return clamp(value, 0.0, 1.0);
+    }
+
+    $GradientNoiseShader
+
+    // gradientMode 为 0 时使用固定渐隐长度的 smoothstep, 为 1 时使用全高原厂幂曲线。
+    float gradientRatio(float2 coord) {
+        float position = clamp((coord.y - gradientTop) / gradientHeight, 0.0, 1.0);
+        if (gradientMode == 0) return smoothstep(0.0, 1.0, 1.0 - position);
+        return position <= 0.0 ? 1.0 : 1.0 - pow(position, gradientSpeed);
+    }
+
+    float4 blur(float2 coord) {
+        float4 c = sampleChild(coord);
+        float ratio = gradientRatio(coord);
+        int radius = int(float(in_blurRadius) * ratio);
+        if (radius <= 1) return c;
+        // 卷积结果恢复中心 alpha 后恒为零; 保留清晰端直通, 不截断低但非零的覆盖率。
+        if (c.a == 0.0) return float4(0.0);
+        float2 offset = float2(0.0);
+        float sumWeight = 0.0;
+        // 颜色累加与覆盖率归一保持 float, 避免 half 舍入随整数半径形成横向色带。
+        float4 finalColor = float4(0.0);
+        for (int i = 1; i <= kMaxBlurRadius; i++) {
+            if (i > radius) break;
+            float weight = getWeight(i, radius);
+            offset.x = min(in_blurOffset.x, float(radius)) * float(i);
+            offset.y = min(in_blurOffset.y, float(radius)) * float(i);
+            finalColor += sampleChild(coord - offset) * weight;
+            finalColor += sampleChild(coord + offset) * weight;
+            sumWeight += 2.0 * weight;
+        }
+        finalColor += c * (1.0 - sumWeight);
+        // 屏幕外没有页面采样; 恢复有效颜色但不扩张中心覆盖度, 避免顶边变暗或补成不透明。
+        if (finalColor.a <= 0.0) return float4(0.0);
+        finalColor = float4(finalColor.rgb * (c.a / finalColor.a), c.a);
+        float noise = interleavedGradientNoise(coord + in_random) - 0.5;
+        finalColor.rgb = clamp(finalColor.rgb + noise * c.a / 200.0, float3(0.0), float3(c.a));
+        return finalColor;
+    }
+
+    $TintOutputShader
+""".trimIndent()

@@ -46,7 +46,9 @@ import com.itos.coui.theme.CouiTheme
 internal val LocalCouiToolbarBackdrop = staticCompositionLocalOf<CouiBackdrop?> { null }
 internal val LocalCouiToolbarOverlay = staticCompositionLocalOf<SharedTransitionScope?> { null }
 
-internal val LocalUseCouiTopAppBarBlur = compositionLocalOf { false }
+// 默认走 COUI 卷积: Compose 的 BlurRadiusSpec.shader 把采样上界拼成编译期常量,
+// 每个半径一份 6MB 级 program, 首次绘制要现场编译 50-120ms; COUI 侧已收敛为单份。
+internal val LocalUseCouiTopAppBarBlur = compositionLocalOf { true }
 
 private const val FadeStopCount = 65
 private const val LightTintTransitionSegments = 8
