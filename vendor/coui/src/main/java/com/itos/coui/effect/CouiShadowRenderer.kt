@@ -34,7 +34,6 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
     private val shared = SharedShadowResources.bundle
     private val specifications = shared.specifications
     private val lutShader = shared.lutShader
-    private val clipShaders = arrayOfNulls<RuntimeShader>(2)
     private val slots = Array(surfaceCount) { arrayOfNulls<ProjectionDraw>(2) }
 
     /** 长度均为像素; 网格包含轴向缩放, Canvas 只承接平移, alpha 不再由外层重复相乘。 */
@@ -163,10 +162,7 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
         val bottom = ceil(bounds.bottom).toInt()
         // RenderEffect 保存 uniform 快照, 两路投影可复用同一 Shader 程序。
         val clip = if (clipping) {
-            val clipIndex = if (oval) 0 else 1
-            val shader = clipShaders[clipIndex] ?: RuntimeShader(SharedShadowResources.clipSource(oval)).also {
-                clipShaders[clipIndex] = it
-            }
+            val shader = SharedShadowResources.clipShader(oval)
             shader.setFloatUniform("u_rect", caster.left - left, caster.top - top, caster.right - left, caster.bottom - top)
             RenderEffect.createRuntimeShaderEffect(shader, "image")
         } else null
@@ -195,7 +191,7 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
     }
 }
 
-/** 仅共享无状态、不可变的网格规范与静态 LUT 表；各节点仍独立持有可变槽位与裁剪着色器。 */
+/** 共享无状态、不可变的网格规范与静态 LUT 表，以及「设 uniform 后立即快照」的裁剪片段。 */
 @RequiresApi(34)
 private object SharedShadowResources {
     val materialClipSource: String = shadowClipShader(oval = false, image = false)
@@ -203,6 +199,16 @@ private object SharedShadowResources {
     private val capsuleClipSource: String = shadowClipShader(oval = false, image = true)
 
     fun clipSource(oval: Boolean): String = if (oval) ovalClipSource else capsuleClipSource
+
+    /* 裁剪片段按椭圆/胶囊各一份：调用处都是「设好 uniform 立刻快照成 RenderEffect」，
+       快照后互不影响，因此可以全局复用；renderer 实例与阴影槽位仍按节点独占。 */
+    private var ovalClipShader: RuntimeShader? = null
+    private var capsuleClipShader: RuntimeShader? = null
+
+    fun clipShader(oval: Boolean): RuntimeShader =
+        (if (oval) ovalClipShader else capsuleClipShader) ?: RuntimeShader(clipSource(oval)).also {
+            if (oval) ovalClipShader = it else capsuleClipShader = it
+        }
 
     val bundle: Bundle by lazy {
         val specifications = Array(4) { index ->
@@ -222,9 +228,9 @@ private object SharedShadowResources {
             copyPixelsFromBuffer(bytes)
         }
         val lutShader = BitmapShader(lut, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        // 首次构造时一次性校验裁剪片段可编译，不把设备不兼容延迟到首次绘制。
-        RuntimeShader(ovalClipSource)
-        RuntimeShader(capsuleClipSource)
+        // 首次构造时一次性校验裁剪片段可编译并顺手预热缓存，不把设备不兼容延迟到首次绘制。
+        clipShader(oval = true)
+        clipShader(oval = false)
         RuntimeShader(materialClipSource)
         Bundle(specifications, lut, lutShader)
     }

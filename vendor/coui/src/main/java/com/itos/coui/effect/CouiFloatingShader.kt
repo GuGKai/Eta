@@ -1,12 +1,11 @@
 package com.itos.coui.effect
 
 // PJZ110 libhwui OplusMaterialEffectMetaBallShader: setCornerParams 对应 cornerType=4。
-internal fun couiFloatingShader(index: Int): String = when (index) {
-    1 -> FloatingShader1Source
-    2 -> FloatingShader2Source
-    3 -> FloatingShader3Source
-    else -> throw IllegalArgumentException("浮动着色器下标必须在 1 到 3 之间: $index")
-}
+//
+// 槽位不再切源码：三个主体槽位共用同一份片段，由 uniform uMaterialIndex 在运行时选。
+// 原先 1/2/3 各一份源码，差量只有不到 1KB（矩形段只换数组名、融球混合段三个分支合计 800 余字符），
+// 其余 21KB 逐字相同；双主体一出现就要多编译一份 22KB 片段，是启动后 GPU 提交尖峰的主因。
+internal fun couiFloatingShader(): String = FloatingMetaballShaderSource
 
 // BaseShader 的非融球 cornerType=4 分支, 不声明关联主体或计算 pair。
 internal fun couiFloatingStandaloneShader(): String = FloatingStandaloneShaderSource
@@ -14,23 +13,14 @@ internal fun couiFloatingStandaloneShader(): String = FloatingStandaloneShaderSo
 // 只复用浮动组件的表面光效, 不接入采样、融球、投影或导数抗锯齿。
 internal fun couiFloatingContourShader(): String = FloatingContourShaderSource
 
-private fun buildCouiFloatingShader(index: Int): String =
+private fun buildCouiFloatingShader(): String =
     // 原片段使用 fwidth; 保留导数抗锯齿, 不改成固定像素宽度。
-    "#version 300\nconst int MATERIAL_INDEX = $index;\n" + CouiMaterialShaderFunctions +
+    "#version 300\nuniform int uMaterialIndex;\n" + CouiMaterialShaderFunctions +
         FloatingBaseUniforms + FloatingBallUniforms + FloatingLightingUniforms + FloatingShapeFunctions +
-        FloatingPairFunctions + FloatingLightingFunctions + FloatingSdf + when (index) {
-        1 -> FloatingIndex1
-        2 -> FloatingIndex2
-        else -> FloatingIndex3
-    } + "return sr;}" + FloatingRect + when (index) {
-        1 -> FloatingRect1
-        2 -> FloatingRect2
-        else -> FloatingRect3
-    } + "return rectData;}" + FloatingMain
+        FloatingPairFunctions + FloatingLightingFunctions + FloatingSdf + FloatingIndex + "return sr;}" +
+        FloatingRect + FloatingRectSlot + "return rectData;}" + FloatingMain
 
-private val FloatingShader1Source by lazy { buildCouiFloatingShader(1) }
-private val FloatingShader2Source by lazy { buildCouiFloatingShader(2) }
-private val FloatingShader3Source by lazy { buildCouiFloatingShader(3) }
+private val FloatingMetaballShaderSource by lazy { buildCouiFloatingShader() }
 private val FloatingStandaloneShaderSource by lazy {
     "#version 300\n" + CouiMaterialShaderFunctions +
         FloatingBaseUniforms + "uniform float u_baseShapeCtxArray[12];\n" + FloatingLightingUniforms +
@@ -462,21 +452,21 @@ const float2 eps2 = float2(EPS);
 if(all(greaterThanEqual(rc1.halfSize, eps2))){
 float aaFactor1 = 0.0;
 sdfIndex1 = smoothSdfD(rp1, shapeCtx1, aaFactor1);
-if(MATERIAL_INDEX == 1) aaFactor = aaFactor1;
+if(uMaterialIndex == 1) aaFactor = aaFactor1;
 rawSdf1 = sdfIndex1;
 minDistance = min(sdfIndex1, minDistance);
 }
 if(all(greaterThanEqual(rc2.halfSize, eps2))){
 float aaFactor2 = 0.0;
 sdfIndex2 = smoothSdfD(rp2, shapeCtx2, aaFactor2);
-if(MATERIAL_INDEX == 2) aaFactor = aaFactor2;
+if(uMaterialIndex == 2) aaFactor = aaFactor2;
 rawSdf2 = sdfIndex2;
 minDistance = min(sdfIndex2, minDistance);
 }
 if(all(greaterThanEqual(rc3.halfSize, eps2))){
 float aaFactor3 = 0.0;
 sdfIndex3 = smoothSdfD(rp3, shapeCtx3, aaFactor3);
-if(MATERIAL_INDEX == 3) aaFactor = aaFactor3;
+if(uMaterialIndex == 3) aaFactor = aaFactor3;
 rawSdf3 = sdfIndex3;
 minDistance = min(sdfIndex3, minDistance);
 }
@@ -536,7 +526,12 @@ float aa = max(EPS, mix(EPS, fwidth(sdf), aaFactor));
 float shape = smoothstep(aa, -aa, sdf);
 """ + FloatingColor
 
-private const val FloatingIndex1 = """
+/**
+ * 融球混合按槽位取层。原先是三份源码各带一段，const 下标折叠后其余两段成为死代码；
+ * 现在合成一份，槽位由 uMaterialIndex 在运行时选。三段合计只有 800 余字符。
+ */
+private const val FloatingIndex = """
+if(uMaterialIndex == 1){
 float inLayer3ForBall1 = 1.0 - smoothstep(aa, range13 + epsAa, sdfIndex3);
 float inLayer2ForBall1 = 1.0 - smoothstep(aa, range12 + epsAa, sdfIndex2);
 float rangeWhenInLayer3ForBall1 = mix(range13, max(range13, range12), inLayer2ForBall1);
@@ -545,21 +540,16 @@ colorRangeValue1 = max(BLEND_COLOR_RANGE * colorRangeValue1, antiAa);
 float mixC1 = pow(smoothstep(colorRangeValue1, aa, sdfIndex1), BLEND_COLOR_FADE);
 mixC1 *= mixC;
 sr.mixC = mixC1;
-
-"""
-
-private const val FloatingIndex2 = """
+}else if(uMaterialIndex == 2){
 float colorRangeValue2 = max(BLEND_COLOR_RANGE * range23, antiAa);
 float mixC2 = pow(smoothstep(colorRangeValue2, aa, sdfIndex2), BLEND_COLOR_FADE) * step(aa, sdfIndex1);
 mixC2 *= mixC;
 sr.mixC = mixC2;
-
-"""
-
-private const val FloatingIndex3 = """
+}else{
 float mixC3 = step(sdfIndex3, aa) * step(aa, sdfIndex2) * step(aa, sdfIndex1);
 mixC3 *= mixC;
 sr.mixC = mixC3;
+}
 
 """
 
@@ -578,29 +568,23 @@ rectData.coner = u_commonArray[6];
 rectData.weight = u_commonArray[7];
 """
 
-private const val FloatingRect1 = """
-rectData.invScale = vec2(u_ball1Array[6], u_ball1Array[7]);
-rectData.pos = (coords.xy - vec2(u_ball1Array[0], u_ball1Array[1])) * rectData.invScale;
-rectData.halfSize =  vec2(u_ball1Array[2], u_ball1Array[3]);
-rectData.coner =  u_ball1Array[4];
-rectData.weight = u_ball1Array[5];
-
-"""
-
-private const val FloatingRect2 = """
-rectData.invScale = vec2(u_ball2Array[6], u_ball2Array[7]);
-rectData.pos = (coords.xy - vec2(u_ball2Array[0], u_ball2Array[1])) * rectData.invScale;
-rectData.halfSize =  vec2(u_ball2Array[2], u_ball2Array[3]);
-rectData.coner =  u_ball2Array[4];
-rectData.weight = u_ball2Array[5];
-
-"""
-
-private const val FloatingRect3 = """
-rectData.invScale = vec2(u_ball3Array[6], u_ball3Array[7]);
-rectData.pos = (coords.xy - vec2(u_ball3Array[0], u_ball3Array[1])) * rectData.invScale;
-rectData.halfSize =  vec2(u_ball3Array[2], u_ball3Array[3]);
-rectData.coner =  u_ball3Array[4];
-rectData.weight = u_ball3Array[5];
+/**
+ * 矩形参数按槽位取。原三份只差数组名（ball1/ball2/ball3），逻辑逐字相同；
+ * 这里逐元素按 uMaterialIndex 选，下标是常量字面量，不触发 uniform 数组动态寻址。
+ */
+private const val FloatingRectSlot = """
+float b0 = uMaterialIndex == 2 ? u_ball2Array[0] : (uMaterialIndex == 3 ? u_ball3Array[0] : u_ball1Array[0]);
+float b1 = uMaterialIndex == 2 ? u_ball2Array[1] : (uMaterialIndex == 3 ? u_ball3Array[1] : u_ball1Array[1]);
+float b2 = uMaterialIndex == 2 ? u_ball2Array[2] : (uMaterialIndex == 3 ? u_ball3Array[2] : u_ball1Array[2]);
+float b3 = uMaterialIndex == 2 ? u_ball2Array[3] : (uMaterialIndex == 3 ? u_ball3Array[3] : u_ball1Array[3]);
+float b4 = uMaterialIndex == 2 ? u_ball2Array[4] : (uMaterialIndex == 3 ? u_ball3Array[4] : u_ball1Array[4]);
+float b5 = uMaterialIndex == 2 ? u_ball2Array[5] : (uMaterialIndex == 3 ? u_ball3Array[5] : u_ball1Array[5]);
+float b6 = uMaterialIndex == 2 ? u_ball2Array[6] : (uMaterialIndex == 3 ? u_ball3Array[6] : u_ball1Array[6]);
+float b7 = uMaterialIndex == 2 ? u_ball2Array[7] : (uMaterialIndex == 3 ? u_ball3Array[7] : u_ball1Array[7]);
+rectData.invScale = vec2(b6, b7);
+rectData.pos = (coords.xy - vec2(b0, b1)) * rectData.invScale;
+rectData.halfSize = vec2(b2, b3);
+rectData.coner = b4;
+rectData.weight = b5;
 
 """

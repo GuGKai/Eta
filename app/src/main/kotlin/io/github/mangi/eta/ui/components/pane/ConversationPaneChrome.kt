@@ -163,6 +163,7 @@ import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.model.AppearanceUiStyle
 import io.github.mangi.eta.ui.app.LocalAppearanceSettings
 import io.github.mangi.eta.ui.app.LocalUiStyle
+import io.github.mangi.eta.ui.components.coui.CouiFloatingCapability
 import io.github.mangi.eta.ui.components.coui.CouiIcon
 import io.github.mangi.eta.ui.components.coui.CouiTopAppBarIconButton
 import kotlin.math.roundToInt
@@ -709,11 +710,11 @@ internal fun ConversationPaneBottomDock(
         Modifier
     }
 
-    val canUseCouiNativeSearchBar = remember(isCoui, activeCouiBackdrop) {
-        isCoui &&
-            activeCouiBackdrop != null &&
-            runCatching { CouiFloatingRenderer.pair() }.isSuccess
-    }
+    // 能力判定只在进程内做一次：库的渲染器构造当场编译原生片段，每开一次侧栏问一次
+    // 就等于每开一次都白造一对渲染器再扔掉（组件内部自己还会再造真正用的那一对）。
+    val canUseCouiNativeSearchBar = isCoui &&
+        activeCouiBackdrop != null &&
+        CouiFloatingCapability.pairSupported
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     // 输入框草稿：SearchBar 是受控组件，打字只更新这份草稿。
     // 上层 updateSearchQuery 在文本非空时按设计不写 state（打字阶段不搜索），

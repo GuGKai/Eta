@@ -88,14 +88,13 @@ class CouiFloatingRenderer private constructor(internal val surfaceCount: Int) {
     constructor() : this(3)
 
     internal val standalone = surfaceCount == 1
-    internal val shaders = if (standalone) listOf(RuntimeShader(couiFloatingStandaloneShader()))
-        else listOf(RuntimeShader(couiFloatingShader(1)), RuntimeShader(couiFloatingShader(2)))
-    private val causticShaders = arrayOfNulls<RuntimeShader>(surfaceCount)
+    // 片段从共享池取：编译一次全局复用；uniform 由各节点设好后立即快照，互不串味。
+    internal val shaders = if (standalone) listOf(SharedFloatingResources.standaloneFloatingShader())
+        else listOf(SharedFloatingResources.floatingShader())
     internal val shadowRenderer = CouiShadowRenderer(surfaceCount)
     internal val destinationEffect: RenderEffect = SharedFloatingResources.destinationEffect
 
-    internal fun causticShader(index: Int): RuntimeShader =
-        causticShaders[index] ?: RuntimeShader(CouiCausticShader).also { causticShaders[index] = it }
+    internal fun causticShader(): RuntimeShader = SharedFloatingResources.causticShader()
 
     companion object {
         fun standalone(): CouiFloatingRenderer = CouiFloatingRenderer(1)
@@ -104,15 +103,35 @@ class CouiFloatingRenderer private constructor(internal val surfaceCount: Int) {
     }
 }
 
-/** 仅共享无 uniform 状态的不可变滤镜并首次校验焦散片段；可变 Shader 仍由各节点按需独立持有。 */
+/**
+ * 共享编译产物：目标滤镜，以及主材质 / 焦散片段按槽位各一份。
+ *
+ * 片段带可变 uniform，但每个绘制节点都是「设好参数马上快照成 RenderEffect」，快照之后互不影响，
+ * 因此片段对象可以全局复用。renderer 实例仍然不行：阴影槽位缓存与颜色重录都按节点独占。
+ */
 @RequiresApi(34)
 private object SharedFloatingResources {
     val destinationEffect: RenderEffect by lazy {
-        RuntimeShader(CouiCausticShader)
+        // 首次取用时就校验焦散片段能否编译，失败要在这里报出来。
+        causticShader()
         RenderEffect.createRuntimeShaderEffect(
             RuntimeShader("uniform shader image; half4 main(float2 p) { return image.eval(p); }"), "image",
         )
     }
+
+    /** 主材质片段：0 号是单主体；1 号是全部主体槽位共用的融球片段，槽位由 uMaterialIndex 运行期选。 */
+    private val floatingShaders = arrayOfNulls<RuntimeShader>(2)
+
+    fun standaloneFloatingShader(): RuntimeShader =
+        floatingShaders[0] ?: RuntimeShader(couiFloatingStandaloneShader()).also { floatingShaders[0] = it }
+
+    fun floatingShader(): RuntimeShader =
+        floatingShaders[1] ?: RuntimeShader(couiFloatingShader()).also { floatingShaders[1] = it }
+
+    /** 焦散片段：源码唯一且与槽位无关；每次绘制都无条件设满参数后立即快照，各主体共用一份。 */
+    private val causticFragment by lazy { RuntimeShader(CouiCausticShader) }
+
+    fun causticShader(): RuntimeShader = causticFragment
 }
 
 /**
@@ -341,7 +360,7 @@ private fun Modifier.floatingSurfaces(
                         // 顶栏不回填背景; 默认路径仍保留完整 destination, 不改成 PLUS 光贡献。
                         appendPatch(causticLayers[index], node.mapRect(optical),
                             blendMode = if (foregroundComposition) ComposeBlendMode.SrcOver else ComposeBlendMode.Src) { bounds ->
-                            renderer.causticShader(index).apply {
+                            renderer.causticShader().apply {
                                 setIntUniform("u_foregroundComposition", if (foregroundComposition) 1 else 0)
                                 setFloatUniform("u_offset", bounds.left - node.bounds.left, bounds.top - node.bounds.top)
                                 setFloatUniform("u_invScale", 1f / node.scaleX, 1f / node.scaleY)
@@ -364,7 +383,7 @@ private fun Modifier.floatingSurfaces(
                         val height = bounds.height
                         val origin = bounds.topLeft
                         val ball = node.ball(height, origin)
-                        val shader = renderer.shaders[if (renderer.standalone) 0 else material.index - 1]
+                        val shader = renderer.shaders[0]
                         val common = floatArrayOf(bounds.width * 0.5f, height * 0.5f, ball[0], ball[1], ball[2],
                             ball[3], ball[4], ball[5], ball[6], ball[7], height, 0f)
                         shader.setFloatUniform("u_size", bounds.width, height)
@@ -375,6 +394,8 @@ private fun Modifier.floatingSurfaces(
                         if (renderer.standalone) {
                             shader.setFloatUniform("u_baseShapeCtxArray", floatingShapeContext(ball[2], ball[3], ball[5], ball[4]))
                         } else {
+                            // 三个主体槽位共用同一份片段，只换槽位下标；uniform 无条件设满后才快照。
+                            shader.setIntUniform("uMaterialIndex", material.index)
                             val activeBalls = floatingBallSlots(index, materials.map { it.index }).map { slot ->
                                 if (nodes[slot].visible) nodes[slot].ball(height, origin) else FloatArray(8)
                             }
