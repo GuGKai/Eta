@@ -257,33 +257,35 @@ internal fun conversationPaneCardColor(): Color {
 }
 
 /**
- * 侧栏推开时压在会话页上的遮罩底色：深色模式压黑、浅色模式提白。
- * 透明度按拉开进度从 0 长到 [conversationPaneChatScrimAlpha]。
+ * 侧栏推开时压在会话页上的遮罩底色。
+ *
+ * 【fork 改动 2026-12-01 · 不区分 COUI / Miuix，两边共用同一套，方便对比试用】
+ * 只看深浅、不看 UI 样式：浅色压白；深色压 #161616（贴近深色聊天页底色，只把内容压退）。
+ * 绘制点：ConversationSidePaneScaffold.kt 里聊天页 clipPath 内的 drawRect。
  */
 @Composable
-internal fun conversationPaneChatScrimColor(): Color {
-    if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
-        return if (CouiTheme.isDark) Color.Black else Color.White
-    }
-    return if (MiuixTheme.colorScheme.background.luminance() > 0.5f) Color.White else Color.Black
-}
+internal fun conversationPaneChatScrimColor(): Color =
+    if (isConversationScrimDark()) ChatScrimColorDark else Color.White
 
 /**
- * 遮罩满开时的透明度：浅色下会话页要压得更白才分得开；
- * 深色不再叠遮罩，靠分界线那道阴影足够分层。
+ * 遮罩满开时的透明度：浅色 90%、深色 95%（不限 UI 样式）。
+ * 实际透明度 = 满值 × 侧栏拉开进度；进度为 0 时调用侧直接跳过这次全页填充。
  */
 @Composable
-internal fun conversationPaneChatScrimAlpha(): Float {
-    val dark = if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
-        CouiTheme.isDark
-    } else {
-        MiuixTheme.colorScheme.background.luminance() <= 0.5f
-    }
-    return if (dark) ChatScrimAlphaDark else ChatScrimAlphaLight
-}
+internal fun conversationPaneChatScrimAlpha(): Float =
+    if (isConversationScrimDark()) ChatScrimAlphaDark else ChatScrimAlphaLight
 
-private const val ChatScrimAlphaLight = 0.50f
-private const val ChatScrimAlphaDark = 0f
+/** 深浅判定只看当前主题，不看 UI 样式。 */
+@Composable
+private fun isConversationScrimDark(): Boolean =
+    MiuixTheme.colorScheme.background.luminance() <= 0.5f
+
+/** 【fork 改动】深色遮罩色：纯黑 → 浅灰 #F3F3F3 → #161616（贴近深色聊天页底色，只把内容压退）。 */
+private val ChatScrimColorDark = Color(0xFF161616)
+/** 【fork 改动】浅色遮罩满值：0.50 → 0.90。 */
+private const val ChatScrimAlphaLight = 0.90f
+/** 【fork 改动】深色遮罩满值：0（不叠）→ 0.95。 */
+private const val ChatScrimAlphaDark = 0.95f
 
 /**
  * 会话页向左投出的渐变阴影色：贴着分界最深，向外渐隐到透明。
