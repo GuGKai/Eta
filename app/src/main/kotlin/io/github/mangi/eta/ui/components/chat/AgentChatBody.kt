@@ -125,6 +125,7 @@ import io.github.mangi.eta.ui.components.ChatRevealEnv
 import io.github.mangi.eta.ui.components.ChatScrollDiag
 import io.github.mangi.eta.ui.components.ChatScrollIndicator
 import io.github.mangi.eta.ui.components.ChatTopContentPadding
+import io.github.mangi.eta.ui.components.DockArrivalEpsilonPx
 import io.github.mangi.eta.ui.components.DockExceedTolerancePx
 import io.github.mangi.eta.ui.components.DockGap
 import io.github.mangi.eta.ui.components.DockLookahead
@@ -132,7 +133,7 @@ import io.github.mangi.eta.ui.components.DockRetryBackoffStart
 import io.github.mangi.eta.ui.components.DockRetryMaxBackoffFrames
 import io.github.mangi.eta.ui.components.DockSnapPx
 import io.github.mangi.eta.ui.components.DockStallFrameLimit
-import io.github.mangi.eta.ui.components.DockTimeConstantSeconds
+import io.github.mangi.eta.ui.components.dockLandingSpeedPxPerSecond
 import io.github.mangi.eta.ui.components.DockUserInterruptTtlMs
 import io.github.mangi.eta.ui.components.DockWatchdogEnabled
 import io.github.mangi.eta.ui.components.DockWatchdogIntervalMs
@@ -161,11 +162,19 @@ import io.github.mangi.eta.ui.components.TimelineEntriesCache
 import io.github.mangi.eta.ui.components.UserBubbleTopInset
 import io.github.mangi.eta.ui.components.WaitForGrowthFrameBudget
 import io.github.mangi.eta.ui.components.captureGlassBackdrop
+import io.github.mangi.eta.ui.components.advanceBottomFollowSpring
+import io.github.mangi.eta.ui.components.clampBottomFollowStep
 import io.github.mangi.eta.ui.components.coui.CouiCircleIconButton
 import io.github.mangi.eta.ui.components.firstMarkdownBlockIsText
 import io.github.mangi.eta.ui.components.pane.ConversationPaneIcons
 import io.github.mangi.eta.ui.components.rememberGlassBackdrop
 import io.github.mangi.eta.ui.components.scaleIfSpecified
+import io.github.mangi.eta.ui.components.shouldSnapDockForTail
+import io.github.mangi.eta.ui.components.isDockTailAnswer
+import io.github.mangi.eta.ui.components.StreamFollowContentSmoothingSeconds
+import io.github.mangi.eta.ui.components.advanceSpringFollow
+import io.github.mangi.eta.ui.components.isHoldingStreamFollowStart
+import io.github.mangi.eta.ui.components.isImeRisingNow
 import io.github.mangi.eta.ui.layout.rememberFloatingBottomBarInsets
 import io.github.mangi.eta.ui.markdown.StreamingMarkdownStateCache
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
@@ -918,6 +927,11 @@ internal fun AgentConversationMessages(
     // 本轮是否正在/刚刚流式过：收尾那一刻要把最后一条回答标成「已处理」，
     // 否则收尾会按「历史会话首帧落点」再硬跳一次（生成完突然瞬移）。
     var hasStreamed by remember { mutableStateOf(false) }
+    // 会话打开时的时间线尾条（本轮流式答完会刷新成本轮那条）：用来区分「尾条本来就是这条」
+    // 与「删除 / 编辑后换了人」。历史落点有两个写手（首帧 requestScrollToItem 与
+    // snapAnswerToTop 的逐帧探测），算法并不一致；尾条换人时它们会一前一后各摆一次，
+    // 屏幕上就是「先落到一处、再挪一下」。记下基准后只留首帧那一次落位。
+    var openedTailKey by remember { mutableStateOf<String?>(null) }
     // 停靠之后用户碰过屏幕：看门狗本轮彻底放手，不许再把视口拽回顶栏。
     var dockUserInterrupted by remember { mutableStateOf(false) }
     // 上面这个标记的置位时刻（elapsedRealtime）。它只按时间衰减，不再挂满整次 run：
@@ -942,13 +956,25 @@ internal fun AgentConversationMessages(
     // 不能捕获 effect 启动时的旧值，否则每帧都在追一个已经过时的目标线。
     val latestTopInsetPx by rememberUpdatedState(topInsetPx)
     val latestIsStreaming by rememberUpdatedState(isStreaming)
-    val streamingAnswerId = tailMessage
+    // 尾条基准只在「还没有基准」时取一次：会话打开后消息陆续加载完才拿到尾条也照样补上，
+    // 之后一律不覆盖（本轮流式答完由收尾那一处主动刷新）。
+    val currentTailKey = timelineEntries.lastOrNull()?.key
+    LaunchedEffect(isStreaming, currentTailKey) {
+        if (openedTailKey == null) openedTailKey = currentTailKey
+    }
+    // 停靠目标：最后一条助手回答，允许它后面跟着上下文压缩 / 停止提示这类 notice。
+    // tailMessage 直接取 visibleMessages.lastOrNull()，压缩提示一出现它就变成 null，
+    // 停靠链路会整条断掉（handoffStreamingAnswerId 跟着 null → 跟底永不停笔、
+    // 停靠那个 effect 也拿不到 answerId）——表现就是「答完刚好触发压缩就一路跟到底」。
+    val dockTargetMessage = visibleMessages
+        .lastOrNull { message -> message is AgentMessageUi } as? AgentMessageUi
+    val streamingAnswerId = dockTargetMessage
         ?.takeIf { message -> message.content.isNotBlank() }
         ?.id
     // 正在流式输出、且位于时间线末尾的正式回答。跟底协程是常驻的，必须通过
     // rememberUpdatedState 读取，不能捕获 effect 启动那一轮的旧值。
     val handoffStreamingAnswerId by rememberUpdatedState(
-        streamingAnswerId?.takeIf { id -> isStreaming && timelineEntries.lastOrNull()?.key == id }
+        streamingAnswerId?.takeIf { id -> isStreaming && isDockTailAnswer(timelineEntries, id) }
     )
     // 历史会话的首帧落点：在 LazyColumn 第一次测量之前就把视口请求到正文条目上。
     // 之前只在 LaunchedEffect 里跳：首帧先按 rememberLazyListState 的初值画在列表底部，
@@ -980,7 +1006,7 @@ internal fun AgentConversationMessages(
             // 该回答已被标记处理过，没有任何逻辑会把它拉回落点——于是位置就永久掉下去。
             finalAnswerAnchored -> null
             streamDockedAnswerId == streamingAnswerId -> null
-            timelineEntries.lastOrNull()?.key != streamingAnswerId -> null
+            !isDockTailAnswer(timelineEntries, streamingAnswerId) -> null
             else -> timelineEntries.lastIndex + earlierMessagesItemCount
         }
     }
@@ -1015,6 +1041,8 @@ internal fun AgentConversationMessages(
             hasStreamed = false
             val id = streamingAnswerId
             if (id != null && finalAnswerHandledId == null) finalAnswerHandledId = id
+            // 本轮回答成了新的尾条：把基准刷成它，收尾落点与之后的重组都不会被删除门槛误拦。
+            openedTailKey = streamingAnswerId ?: openedTailKey
             // 收尾这一帧不能下判断：回答在后台跑完时，前台的帧是停的，这段逻辑要等到
             // 用户点通知回来的第一帧才跑，而那一刻的滚动几何还是「离开时那一屏」的旧值
             // —— 正文其实已经长出好几屏，canScrollForward 却还停在 false，于是一律被判成
@@ -1095,7 +1123,9 @@ internal fun AgentConversationMessages(
         // 拿它判断会把正常长度的正文误判成矮正文，直接放弃停靠、一路跟到底。
         // 矮正文的分流交给守卫：它的首行永远到不了顶栏，根本走不到这里。
         // 落点：首行字顶的窗口 y 应该正好落在顶栏底边。
-        val target = topInsetPx + dockGapPx
+        // 顶栏高度在打开会话后的 240ms 内会自己收缩 14dp，必须读逐帧的 latestTopInsetPx，
+        // 用闭包捕获的旧值会一路追一条过时的目标线（差 14dp 的可见偏差）。
+        val target = latestTopInsetPx + dockGapPx
         var previousFrameNanos = 0L
         // 只统计真正推动滚动的帧：「等正文继续长高」的帧单独计，
         // 否则等待本身就把帧预算烧光，长正文反而等不到收口。
@@ -1217,11 +1247,17 @@ internal fun AgentConversationMessages(
                 ((frameNanos - previousFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
             }
             previousFrameNanos = frameNanos
-            // 指数缓出：前段快、后段慢，收口时没有可见的一跳。
+            // 速度随剩余距离一起衰减：越近越慢，落点处速度归零，收口没有可见的一跳。
             frames++
-            var step = delta * (1f - exp(-elapsedSeconds / DockTimeConstantSeconds))
-            if (abs(step) < 1f) step = if (delta > 0f) 1f else -1f
+            val speedPxPerSecond = dockLandingSpeedPxPerSecond(abs(delta))
+            var step = (if (delta < 0f) -1f else 1f) * speedPxPerSecond * elapsedSeconds
             if (abs(step) > abs(delta)) step = delta
+            if (frames % 4 == 0) {
+                Log.i(
+                    ScrollJitterTag,
+                    "dock: d=" + delta + " v=" + speedPxPerSecond + " step=" + step + " f=" + frames,
+                )
+            }
             try {
                 scrollState.scroll { scrollBy(step) }
             } catch (cancelled: CancellationException) {
@@ -1415,7 +1451,9 @@ internal fun AgentConversationMessages(
         // 结果一进停靠循环就必然还差 16dp 要往下滚；而流式跟底此刻通常已经在最底部，
         // 只能「等正文继续长高」，等不到就整轮放弃停靠 —— 那就是「一路跟到底、首行
         // 始终不贴顶栏」的主因。lookahead 只留给跟底冻结当提前量，不参与这里判定。
-        val threshold = topInsetPx + dockGapPx
+        // 只留 DockArrivalEpsilonPx 的整像素容差：跟底限位会把首行挡在落点前一两像素，
+        // 没有这点余量就永远等不到「到线」，反而退化成一路跟到底。
+        val threshold = latestTopInsetPx + dockGapPx + DockArrivalEpsilonPx
         var waited = 0
         while (currentCoroutineContext().isActive) {
             // streamingAnswerId 在流式结束后还会保留，单靠 LaunchedEffect 的 key 不会取消本协程。
@@ -1478,11 +1516,20 @@ internal fun AgentConversationMessages(
         if (finalAnswerHandledId == answerId) return@LaunchedEffect
         // 历史会话没有动画可抢：用户此刻真在拖动的话，下面的 snap 自己会退出。
         if (isStreaming && wasUserDragging) return@LaunchedEffect
+        // 尾条已经被删掉一条回答 / 编辑换人：这里不再做逐帧落点。
+        // 首帧 requestScrollToItem 那条写手照常落一次位，整条链路只跳一次、落点单一来源；
+        // 两个写手都进场时，一个按条目顶 + 常量估算、一个按首行实测，屏幕上就是抖一下。
+        if (!isStreaming && !shouldSnapDockForTail(answerId, openedTailKey)) {
+            ChatScrollDiag.dockSkipped("tail_changed_since_open")
+            ChatScrollDiag.endRound(answerId, "tail_changed_no_snap")
+            return@LaunchedEffect
+        }
         val entries = latestTimelineEntries
         val answerIndex = entries.indexOfLast { entry -> entry.key == answerId }
         if (answerIndex < 0) return@LaunchedEffect
         // 时间线最后一条不是它：下方还有工具链，交给默认跟底，等收尾正文再停。
-        if (entries.lastOrNull()?.key != answerId) return@LaunchedEffect
+        // 例外是尾随的 notice（上下文压缩 / 停止提示）：它不构成新正文，不影响停靠目标。
+        if (!isDockTailAnswer(entries, answerId)) return@LaunchedEffect
         val itemIndex = answerIndex + earlierMessagesItemCount
         ChatScrollDiag.beginRound(
             answerId = answerId,
@@ -1549,7 +1596,7 @@ internal fun AgentConversationMessages(
             // 停靠循环判定落点物理不可达时会自己写 handled：尊重那个结论，别再重来。
             if (finalAnswerHandledId == answerId) return@LaunchedEffect
             if (isUserDragging) return@LaunchedEffect
-            if (latestTimelineEntries.lastOrNull()?.key != answerId) return@LaunchedEffect
+            if (!isDockTailAnswer(latestTimelineEntries, answerId)) return@LaunchedEffect
             attempts++
             ChatScrollDiag.dockAttemptStart(attempts, itemIndex)
             val reached = awaitAnswerReachTop(key = answerId)
@@ -1558,7 +1605,7 @@ internal fun AgentConversationMessages(
             // 流式结束同样立即退场，交给 pendingTailSettleKey 做收尾判定。
             if (!latestIsStreaming) return@LaunchedEffect
             if (isUserDragging) return@LaunchedEffect
-            if (latestTimelineEntries.lastOrNull()?.key != answerId) return@LaunchedEffect
+            if (!isDockTailAnswer(latestTimelineEntries, answerId)) return@LaunchedEffect
             if (reached) {
                 finalAnswerAnchored = true
                 if (dockAnswerToTop(key = answerId, itemIndex = itemIndex)) {
@@ -1937,6 +1984,15 @@ internal fun AgentConversationMessages(
     )
     // 键盘抬升期间切到更快的位移曲线（KEYBOARD_LIFT_*）：和键盘弹起同步，而不是慢慢追。
     val keyboardLiftActive by rememberUpdatedState(keyboardLiftSettling && !isStreaming)
+    // 【本地】本轮流式开始的时刻：跟底据此判断「是不是还在开头那半秒」。
+    var streamStartAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(latestIsStreaming) {
+        streamStartAtMs = if (latestIsStreaming) SystemClock.elapsedRealtime() else 0L
+    }
+    val latestStreamStartAtMs by rememberUpdatedState(streamStartAtMs)
+    // 键盘逐帧判定要读「此刻的」几何：跟底协程是常驻的，必须走 rememberUpdatedState。
+    val latestBottomInsetPx by rememberUpdatedState(bottomInset.value)
+    val latestImeBottomPx by rememberUpdatedState(imeBottomPx.toFloat())
     val currentBottomItemIndex by rememberUpdatedState(bottomItemIndex)
     val bottomFollowDecisions = remember(scrollState) {
         Channel<BottomFollowDecision>(Channel.CONFLATED)
@@ -2014,6 +2070,19 @@ internal fun AgentConversationMessages(
         var remainingDistancePx = 0f
         var requestIndex: Int? = null
         var previousFrameNanos = 0L
+        // 跟底弹簧的速度状态（px/s，向上为正）：跨帧保留，曲线才连得起来。
+        // 每帧的「剩余距离」由布局重新量（绝对误差），速度是唯一需要自己记住的量。
+        var followVelocityPxPerSecond = 0f
+        // 【本地】流式匀速跟随的状态：滚动速度、平滑后的出字速度、上一帧的落后量与位移。
+        var streamScrollSpeedPxPerSecond = 0f
+        var streamSmoothedContentSpeedPxPerSecond = 0f
+        var streamPreviousRemainingPx = 0f
+        var streamPreviousStepPx = 0f
+        // 诊断：跟底每帧走的是哪条分支（spring / ime / keyboard），每秒最多打一条。
+        var lastFollowModeLogNanos = 0L
+        // 上一帧的底部 inset / IME 高度：只用来回答「这一帧键盘是不是正在抬」。
+        var previousFollowInsetPx = latestBottomInsetPx
+        var previousFollowImePx = latestImeBottomPx
 
         fun accept(decision: BottomFollowDecision) {
             remainingDistancePx = decision.scrollByPx.toFloat()
@@ -2029,27 +2098,30 @@ internal fun AgentConversationMessages(
         // 设置 finalAnswerAnchored。否则从测量到接管之间仍可能再推进一次。
         // 若停靠已经判定不可达（handled），或用户/键盘正在接管，则不在此拦截。
         fun waitingForDockHandoff(): Boolean {
-            if (dockUserInterrupted || keyboardLiftSettling) return false
+            if (dockUserInterrupted || keyboardLiftActive) return false
             val id = handoffStreamingAnswerId ?: return false
             if (finalAnswerHandledId == id) return false
-            if (latestTimelineEntries.lastOrNull()?.key != id) return false
+            if (!isDockTailAnswer(latestTimelineEntries, id)) return false
             // 这里只认首行字顶门槛。条目 item.offset 与 firstLineY 不是同一坐标基准：
             // 用 item.offset <= topInsetPx 会提前几百像素停笔，而 awaitAnswerReachTop
             // 仍在等首行到线，结果画面停住，直到收尾才突然跳到答首行。
             val firstLineY = answerFirstLineWindowY
                 ?.takeIf { answerFirstLineOwnerKey == id }
                 ?: return false
-            return firstLineY <= topInsetPx + dockGapPx
+            // 与 awaitAnswerReachTop 同一门槛（含整像素容差）：两处不一致会出现
+            // 「跟底已停笔、守卫还在等」的死窗口，画面停住直到收尾才突然跳。
+            return firstLineY <= latestTopInsetPx + dockGapPx + DockArrivalEpsilonPx
         }
 
         fun canFollowNow(): Boolean =
-            shouldFollowBottom && (!finalAnswerAnchored || keyboardLiftSettling) &&
+            shouldFollowBottom && (!finalAnswerAnchored || keyboardLiftActive) &&
                 !autoScrollFrozen && !waitingForDockHandoff()
 
         while (currentCoroutineContext().isActive) {
             if (remainingDistancePx <= 0f && requestIndex == null) {
                 accept(bottomFollowDecisions.receive())
                 previousFrameNanos = 0L
+                followVelocityPxPerSecond = 0f
             }
             while (true) {
                 val latest = bottomFollowDecisions.tryReceive().getOrNull() ?: break
@@ -2059,6 +2131,7 @@ internal fun AgentConversationMessages(
             if (!canFollowNow()) {
                 remainingDistancePx = 0f
                 requestIndex = null
+                followVelocityPxPerSecond = 0f
                 continue
             }
 
@@ -2071,6 +2144,7 @@ internal fun AgentConversationMessages(
                 scrollState.requestScrollToItem(targetIndex)
                 requestIndex = null
                 remainingDistancePx = 0f
+                followVelocityPxPerSecond = 0f
                 continue
             }
             if (remainingDistancePx <= 0f) continue
@@ -2083,13 +2157,66 @@ internal fun AgentConversationMessages(
             }
             previousFrameNanos = frameNanos
 
+            // 【本地】本轮回答刚起步：先按住跟底半秒，让正文自己往下长一段，
+            // 之后弹簧从静止去追这一整段，开头才有真正看得见的「慢慢起步、再加速」。
+            // 按住期间照样统计出字速度：放开那一刻匀速器才有真实初速可用，不用从零慢慢爬。
+            if (latestIsStreaming &&
+                isHoldingStreamFollowStart(
+                    streamStartAtMs = latestStreamStartAtMs,
+                    nowMs = SystemClock.elapsedRealtime(),
+                )
+            ) {
+                val holdDt = elapsedSeconds.coerceAtLeast(1f / 240f)
+                val holdContentSpeed = (
+                    (remainingDistancePx - streamPreviousRemainingPx + streamPreviousStepPx) / holdDt
+                    ).coerceAtLeast(0f)
+                streamPreviousRemainingPx = remainingDistancePx
+                streamPreviousStepPx = 0f
+                val holdAlpha = 1f - exp(
+                    -elapsedSeconds.coerceAtMost(BOTTOM_FOLLOW_MAX_FRAME_SECONDS) /
+                        StreamFollowContentSmoothingSeconds
+                )
+                streamSmoothedContentSpeedPxPerSecond +=
+                    (holdContentSpeed - streamSmoothedContentSpeedPxPerSecond) * holdAlpha
+                followVelocityPxPerSecond = 0f
+                streamScrollSpeedPxPerSecond = 0f
+                continue
+            }
+
             while (true) {
                 val latest = bottomFollowDecisions.tryReceive().getOrNull() ?: break
                 accept(latest)
             }
             if (!canFollowNow() || requestIndex != null || remainingDistancePx <= 0f) continue
 
-            val step = if (keyboardLiftActive) {
+            // 「键盘正在把视口顶上去」：只看这一帧的 inset / IME 是否比上一帧大，
+            // 不用任何时间窗口——动画期间每帧都判真，动画一停立刻判假。
+            // 这条信号专门覆盖流式期间：IME 抬升那条 effect 在流式时会直接 return，
+            // 从不置 keyboardLiftSettling，光靠它认不出键盘。
+            val imeRising = isImeRisingNow(
+                bottomInsetPx = latestBottomInsetPx,
+                previousBottomInsetPx = previousFollowInsetPx,
+                imeBottomPx = latestImeBottomPx,
+                previousImeBottomPx = previousFollowImePx,
+            )
+            previousFollowInsetPx = latestBottomInsetPx
+            previousFollowImePx = latestImeBottomPx
+            // 键盘路径只认「非流式的 keyboardLiftSettling」和「这一帧 IME 真在涨」。
+            // 不能直接读 keyboardLiftSettling：它的收口 effect 要等 canScrollForward=false，
+            // 流式期间内容只增不减，那个条件永远等不到，flag 会一直卡在 true，
+            // 整个流式跟底就被拽去 0.085 的硬跟曲线，弹簧一次都跑不到。
+            val keyboardLiftPath = keyboardLiftActive || imeRising
+            // 键盘接管时弹簧速度作废：抬完再跟底时从静止起步，不会带着旧速度先顿一下再冲。
+            if (keyboardLiftPath) followVelocityPxPerSecond = 0f
+            var followMode = "spring"
+            val step = if (imeRising) {
+                // 键盘正在逐帧抬起：这一帧把剩余距离一次吃满，正文随键盘同步平移。
+                // 走 0.085 一阶平滑时一帧只补 ~17%，键盘 250ms 就抬完了，正文要 0.4s
+                // 才追到位 —— 观感正是「键盘上去了，文字慢半拍才跟上」。
+                followMode = "ime"
+                remainingDistancePx
+            } else if (keyboardLiftActive) {
+                followMode = "keyboard"
                 smoothBottomFollowStep(
                     distancePx = remainingDistancePx,
                     elapsedSeconds = elapsedSeconds,
@@ -2097,12 +2224,68 @@ internal fun AgentConversationMessages(
                     responseSeconds = KEYBOARD_LIFT_RESPONSE_SECONDS,
                     maxSpeedDpPerSecond = KEYBOARD_LIFT_MAX_SPEED_DP_PER_SECOND,
                 )
-            } else {
-                smoothBottomFollowStep(
-                    distancePx = remainingDistancePx,
+            } else if (latestIsStreaming) {
+                // 【本地】流式期间：滚动按自己的节奏匀速走，不追每一帧新冒出来的字。
+                // 速度只认「平滑后的出字速度」，所以字来得再碎，画面也是连续的一条线，
+                // 不会再出现「等字 → 猛追 → 再等」的顿感。
+                followMode = "stream"
+                val streamDt = elapsedSeconds.coerceAtLeast(1f / 240f)
+                val contentSpeed = (
+                    (remainingDistancePx - streamPreviousRemainingPx + streamPreviousStepPx) / streamDt
+                    ).coerceAtLeast(0f)
+                streamPreviousRemainingPx = remainingDistancePx
+                val streamFrame = advanceSpringFollow(
+                    remainingPx = remainingDistancePx,
+                    contentSpeedPxPerSecond = contentSpeed,
+                    scrollSpeedPxPerSecond = streamScrollSpeedPxPerSecond,
+                    smoothedContentSpeedPxPerSecond = streamSmoothedContentSpeedPxPerSecond,
                     elapsedSeconds = elapsedSeconds,
-                    density = densityScale,
+                    maxSpeedPxPerSecond = BOTTOM_FOLLOW_MAX_SPEED_DP_PER_SECOND * densityScale,
+                    maxFrameSeconds = BOTTOM_FOLLOW_MAX_FRAME_SECONDS,
+                    snapDistancePx = BOTTOM_FOLLOW_SNAP_DISTANCE_PX,
+                    minStepPx = BOTTOM_FOLLOW_MIN_STEP_PX,
                 )
+                streamScrollSpeedPxPerSecond = streamFrame.scrollSpeedPxPerSecond
+                streamSmoothedContentSpeedPxPerSecond = streamFrame.smoothedContentSpeedPxPerSecond
+                streamFrame.stepPx
+            } else {
+                // 跟底主体：一条临界阻尼弹簧，起步慢、中段加速、末段自己减速到 0 贴住落点。
+                val springFrame = advanceBottomFollowSpring(
+                    distancePx = remainingDistancePx,
+                    velocityPxPerSecond = followVelocityPxPerSecond,
+                    elapsedSeconds = elapsedSeconds,
+                    maxSpeedPxPerSecond = BOTTOM_FOLLOW_MAX_SPEED_DP_PER_SECOND * densityScale,
+                    maxFrameSeconds = BOTTOM_FOLLOW_MAX_FRAME_SECONDS,
+                    snapDistancePx = BOTTOM_FOLLOW_SNAP_DISTANCE_PX,
+                    minStepPx = BOTTOM_FOLLOW_MIN_STEP_PX,
+                )
+                followVelocityPxPerSecond = springFrame.velocityPxPerSecond
+                springFrame.stepPx
+            }
+            // 防过冲限位：这一帧的位移不许把正文首行推过停靠落点。
+            // 跟底只知道「底部贴视口底」，不设上限的话，到线那一帧必然冲过去一截，
+            // 再交给停靠往回拉 —— 屏幕上就是「先滚过头再突然拉回来」。
+            // 上限用的是上一帧量到的首行位置，方向天然安全：它比真实位置更靠下，
+            // 允许的距离偏大，配合每帧重测会逐帧收敛，不会累积。
+            // 键盘抬升期间（含流式中弹键盘）一律不设停靠限位：这条路径原样保留改造前的行为。
+            val dockHeadroomPx = if (keyboardLiftPath) {
+                null
+            } else {
+                val handoffId = handoffStreamingAnswerId
+                val firstLineY = answerFirstLineWindowY
+                if (handoffId != null && firstLineY != null && answerFirstLineOwnerKey == handoffId) {
+                    firstLineY - (latestTopInsetPx + dockGapPx)
+                } else {
+                    null
+                }
+            }
+            // 限位：这一帧的位移不许把正文首行推过停靠落点（弹簧同样受限，不会冲过去）。
+            val limitedStep = clampBottomFollowStep(step, dockHeadroomPx)
+            if (limitedStep <= 0f) {
+                // 已经顶到落点：这一帧不许再滚，交棒给停靠守卫；剩余距离清零免得下帧空转。
+                remainingDistancePx = 0f
+                followVelocityPxPerSecond = 0f
+                continue
             }
             var consumedStep = 0f
             try {
@@ -2110,8 +2293,8 @@ internal fun AgentConversationMessages(
                     // scrollState.scroll 可能先排队挂起；恢复时必须按此刻的停靠状态决定，
                     // 不能把挂起前算出的那一步继续写进视口。
                     if (canFollowNow()) {
-                        scrollBy(step)
-                        consumedStep = step
+                        scrollBy(limitedStep)
+                        consumedStep = limitedStep
                     }
                 }
                 remainingDistancePx = if (consumedStep > 0f) {
@@ -2119,9 +2302,24 @@ internal fun AgentConversationMessages(
                 } else {
                     0f
                 }
+                // 一像素都没滚出去（被停靠守卫拦下）：弹簧速度作废，别带着旧速度再冲一次。
+                if (consumedStep <= 0f) followVelocityPxPerSecond = 0f
+                // 匀速器下一帧要用「上一帧实际走了多少」反推出字速度。
+                streamPreviousStepPx = consumedStep
+                if (consumedStep > 0f && frameNanos - lastFollowModeLogNanos >= 1_000_000_000L) {
+                    lastFollowModeLogNanos = frameNanos
+                    Log.i(
+                        ScrollJitterTag,
+                        "follow: mode=" + followMode + " e=" + remainingDistancePx +
+                            " v=" + (if (followMode == "stream") streamScrollSpeedPxPerSecond else followVelocityPxPerSecond) + " step=" + consumedStep +
+                            " inset=" + latestBottomInsetPx + " ime=" + latestImeBottomPx +
+                            " streaming=" + latestIsStreaming + " settling=" + keyboardLiftSettling,
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw cancelled
                 remainingDistancePx = 0f
+                followVelocityPxPerSecond = 0f
             }
         }
     }

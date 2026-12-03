@@ -27,12 +27,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.pow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.eta.ui.components.chat.AgentTimelineEntry
+import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 
 // fork 本地新增：底部跟随/滚动指示器调参与组件、首行文字探测、时间线缓存。
 
@@ -101,13 +105,373 @@ internal const val SnapFirstLineFrameBudget = 60
 // 自己发的消息气泡在条目内部的上边距：回溯落点要把它吃掉，气泡才是「贴着顶栏」。
 internal val UserBubbleTopInset = 8.dp
 
-// 停靠位移的时间常数（秒）：逐帧指数缓出，前段快、后段收敛，避免观感生硬或像瞬移。
-internal const val DockTimeConstantSeconds = 0.085f
+// 停靠收尾曲线：速度 ∝ 剩余距离^0.75。
+//
+// 旧写法是「定时间常数的指数缓出」（0.085 秒）：每帧吃掉 18% 的剩余距离，
+// 于是前几帧一次挪几十上百像素，真正的减速只发生在最后一两帧 —— 观感是「冲上去撞停」。
+// 现在改成速度随距离一起衰减：越近越慢，落点处速度自然归零；
+// 全程是一条连续的曲线，没有接缝，也没有「先快后突然一顿」的断点。
+internal const val DockLandingSpeedExponent = 0.75f
+
+// 速度系数（px^(1-p)/s）：240px 处约 1100px/s，最后 240px 大约 0.55 秒磨到位。
+internal const val DockLandingSpeedCoefficient = 18f
+
+/** 停靠时还剩 [deltaPx] 像素这一刻该用的滚动速度（px/s）；到落点为 0。 */
+internal fun dockLandingSpeedPxPerSecond(deltaPx: Float): Float {
+    if (deltaPx <= 0f) return 0f
+    return DockLandingSpeedCoefficient * deltaPx.pow(DockLandingSpeedExponent)
+}
 
 // 停靠收口的一次对齐阈值（px）：残差小于它就一次 scrollBy 到位，不再逐帧微调。
 // 列表滚动是整像素的，残差不到 1px 时「向上 1px / 向下 1px」会逐帧交替，
 // 看上去就是整段正文高频上下抽动。
 internal const val DockSnapPx = 3f
+
+// 到线容差（px）：跟底的限位把首行挡在落点前不足这么多像素时，直接算「已到线」交给停靠。
+// 限位本身保证首行不会被推过落点，这个容差只为吃掉整像素取整、测量死区与浮点误差留下的
+// 一两像素差 —— 否则守卫永远等不到 firstLineY <= 落点，表现为「一路跟到底、完全不停靠」。
+internal const val DockArrivalEpsilonPx = 2f
+
+/**
+ * 跟底步长限位：把一步位移夹在「正文首行到落点还剩多少距离」之内。
+ *
+ * 跟底引擎原本只知道「底部要贴视口底」，不知道顶部还有一个落点：它每推一帧，首行就可能
+ * 冲过落点一截；等守卫读到（首行测量天然滞后一帧）再把滚动权交给停靠，停靠只能往回拉，
+ * 屏幕上就是「先冲过去一点、再被拽回来」。这里给跟底加一条硬上限：首行到线只剩 5px，
+ * 这一帧最多滚 5px，物理上冲不过去。
+ *
+ * 「上限用滞后的测量也安全」：滞后值总是在滚动之前量的，比真实位置更靠下，允许的距离偏大；
+ * 配合每帧重新测量，误差逐帧收敛，不会累积成过冲。
+ *
+ * @param stepPx 跟底曲线算出的这一帧位移（>0 表示向上滚，即内容向上移动）
+ * @param dockHeadroomPx 首行到落点还剩多少像素；null 表示当前没有停靠落点约束
+ */
+internal fun clampBottomFollowStep(stepPx: Float, dockHeadroomPx: Float?): Float {
+    if (stepPx <= 0f) return 0f
+    if (dockHeadroomPx == null) return stepPx
+    if (dockHeadroomPx <= 0f) return 0f
+    return min(stepPx, dockHeadroomPx)
+}
+
+// 跟底弹簧的角频率（rad/s）：曲线形状取自思考链折叠展开动画
+// （AgentWorkProcess 的 ExpandDownEnter / CollapseUpExit 用
+// spring(Spring.StiffnessMediumLow, DampingRatioNoBouncy)，ω = √400 = 20）。
+// 但跟底不是「从静止到静止」的一次行程，而是持续注入位移的稳态跟随：
+// 此时观感只由稳态滞后 2v/ω 决定。ω=20 时实测出字 600px/s 只落后 60～80px（≈15～20dp），
+// 屏幕上看着就是「贴死、没曲线」。降到 10 后滞后翻到 120～160px（≈30～40dp），
+// 起步约 100ms、收尾约 300ms，加减速才看得出来。
+internal const val BottomFollowSpringOmega = 10f
+
+// 阻尼比 1 = 临界阻尼：位移单调收敛、不过冲、不反弹（对应 DampingRatioNoBouncy）。
+internal const val BottomFollowSpringDampingRatio = 1f
+
+// 弹簧积分的子步长上限（秒）：ω·dt 越小越稳，20 × 1/120 ≈ 0.17 足够。
+internal const val BottomFollowSpringMaxSubstepSeconds = 1f / 120f
+
+// 一帧最多切几个子步：帧时长本身已被 0.05 秒夹住，7～8 个足够覆盖。
+internal const val BottomFollowSpringMaxSubsteps = 8
+
+/** 一帧弹簧跟底的产出：这一帧走多少像素、以及留给下一帧的速度（px/s，向上为正）。 */
+internal data class BottomFollowSpringFrame(
+    val stepPx: Float,
+    val velocityPxPerSecond: Float,
+)
+
+/**
+ * 跟底弹簧：临界阻尼二阶系统，和思考链折叠展开动画（StiffnessMediumLow + NoBouncy）同一条曲线。
+ *
+ * 方程（e 为剩余距离、v 为向上滚动速度）：
+ * ```
+ * v' = ω² · e − 2ζω · v
+ * e' = −v
+ * ```
+ * 解析解是 `e(t) = e₀(1 + ωt)e^{−ωt}`：起点速度 0（开头慢慢起）、中段加速、
+ * 末段自己减速到 0 并贴住落点 —— 全程一条曲线，没有任何切档点。
+ *
+ * 为什么替掉原来的三段式（0.3 温吞 + 0.12 收尾 + 三次末段缓出）：
+ * 那三档每一档都要靠「剩余距离 / 时间」硬切，末段时长的上下限一截断又会冒出速度台阶，
+ * 观感正是「开头拖、快到顶突然快」。弹簧是解析连续的，切档问题根本不存在。
+ *
+ * 稳态滞后 = 2v/ω（ζ = 1）：出字 500px/s 时落后 50px，比 0.3 那档的 150px 紧得多，
+ * 又明显比 0.085 那档「一格一格顿上去」顺。
+ *
+ * 积分用半隐式欧拉并按子步长切分：ω·dt 保持在 0.2 以内，掉帧到 20fps 也不会发散。
+ *
+ * @param distancePx 这一帧量到的剩余距离（布局给的绝对误差，不是累加值）
+ * @param velocityPxPerSecond 上一帧的弹簧速度；静止时传 0
+ * @param elapsedSeconds 距上一帧的秒数
+ * @param maxSpeedPxPerSecond 速度上限（px/s）：远距离追赶时不许一步冲上去
+ * @param maxFrameSeconds 单帧时长上限：卡顿或从后台回来时别一次补一大截
+ * @param snapDistancePx 剩余小于它就直接一帧对齐，不再走弹簧
+ * @param minStepPx 位移下限：列表滚动按整像素取整，低于这个值的位移会被吞掉、累计不起来
+ */
+internal fun advanceBottomFollowSpring(
+    distancePx: Float,
+    velocityPxPerSecond: Float,
+    elapsedSeconds: Float,
+    maxSpeedPxPerSecond: Float,
+    maxFrameSeconds: Float,
+    snapDistancePx: Float,
+    minStepPx: Float,
+    omega: Float = BottomFollowSpringOmega,
+    dampingRatio: Float = BottomFollowSpringDampingRatio,
+): BottomFollowSpringFrame {
+    if (distancePx <= 0f || elapsedSeconds <= 0f) {
+        return BottomFollowSpringFrame(stepPx = 0f, velocityPxPerSecond = 0f)
+    }
+    if (distancePx <= snapDistancePx) {
+        // 只剩不到 1px：一帧对齐，免得弹簧把最后一点拖成「一直在挪」。
+        return BottomFollowSpringFrame(distancePx, velocityPxPerSecond)
+    }
+
+    val frameSeconds = elapsedSeconds.coerceAtMost(maxFrameSeconds)
+    val substeps = ((frameSeconds / BottomFollowSpringMaxSubstepSeconds).toInt() + 1)
+        .coerceIn(1, BottomFollowSpringMaxSubsteps)
+    val dt = frameSeconds / substeps
+    val omegaSquared = omega * omega
+    val damping = 2f * dampingRatio * omega
+
+    var remainingPx = distancePx
+    var velocity = velocityPxPerSecond.coerceIn(0f, maxSpeedPxPerSecond)
+    repeat(substeps) {
+        if (remainingPx > 0f) {
+            val acceleration = omegaSquared * remainingPx - damping * velocity
+            velocity = (velocity + acceleration * dt).coerceIn(0f, maxSpeedPxPerSecond)
+            remainingPx -= (velocity * dt).coerceAtMost(remainingPx)
+        }
+    }
+    val walkedPx = distancePx - remainingPx
+    if (walkedPx <= 0f) {
+        return BottomFollowSpringFrame(stepPx = 0f, velocityPxPerSecond = velocity)
+    }
+    return BottomFollowSpringFrame(
+        stepPx = walkedPx.coerceAtLeast(minStepPx).coerceAtMost(distancePx),
+        velocityPxPerSecond = velocity,
+    )
+}
+
+
+// ---------------------------------------------------------------------------
+// 流式跟底：弹簧 + 出字速度前馈
+//
+// 纯弹簧的速度只由「剩余距离」决定，出字却是成坨的（一帧来好几个字、随后几帧不动），
+// 于是速度跟着字一冲一顿 —— 屏幕上就是「等字、再追、再等」。
+// 这里保留弹簧（曲线、加减速都是它给的），只把「等字」那一项补上：
+// 把成坨的出字抹成一条平滑的平均速度当前馈，弹簧只负责「落后偏离目标」的修正。
+// 没字的帧靠前馈继续走不会停，来字的帧落后误差略大、弹簧温和加速，不再一顿一顿。
+// ---------------------------------------------------------------------------
+
+/** 出字速度的平滑时间常数（秒）：越长，成坨出字的颗粒感被吸收得越干净。 */
+internal const val StreamFollowContentSmoothingSeconds = 0.6f
+
+/**
+ * 稳态时画面落后「多少秒的内容」。
+ *
+ * 这里刻意用时间而不是像素：不同模型出字速度差三四倍（50 token/s 和 200 token/s），
+ * 用固定像素的话，快模型落后 120px 只等于 77ms 的内容（看着贴死），
+ * 慢模型同样的 120px 却等于 300ms（看着明显拖后）。改成按速度换算，
+ * 不管多快多慢，屏幕上「慢半拍」的量感都是一致的。
+ */
+internal const val StreamFollowLagSeconds = 0.22f
+
+/** 落后距离下限（px）：出字极慢时别贴死，留一点可感知的滞后。 */
+internal const val StreamFollowMinLagPx = 60f
+
+/** 落后距离上限（px）：出字极快时别让落后拉到一整屏。 */
+internal const val StreamFollowMaxLagPx = 320f
+
+/** 一帧匀速跟随的产出。 */
+internal data class StreamFollowFrame(
+    val stepPx: Float,
+    val scrollSpeedPxPerSecond: Float,
+    val smoothedContentSpeedPxPerSecond: Float,
+)
+
+/**
+ * 流式跟底的一帧：弹簧负责「落后误差」，前馈负责「出字的平均速度」。
+ *
+ * 为什么不是纯弹簧：纯弹簧的速度只由剩余距离决定，出字一坨一坨来时，
+ * 没字的帧距离不变、速度掉下来（像在等字），来字的帧距离猛增、速度冲上去，
+ * 屏幕上就是「等、追、等、追」。
+ * 这里把平滑后的出字速度当前馈，弹簧只处理「落后偏离目标」那一项：
+ * 没字时靠前馈继续走，不会停；来字时只是落后误差略微变大，弹簧温和加速。
+ * 二阶系统本身带加速/减速，所以不像纯匀速跟随那样一条直线。
+ *
+ * @param remainingPx 当前落后多少像素（正文底离视口底的距离）
+ * @param contentSpeedPxPerSecond 本帧实测的出字速度（内容长高速度，px/s）
+ * @param scrollSpeedPxPerSecond 上一帧的滚动速度；本轮刚开始时传 0
+ * @param smoothedContentSpeedPxPerSecond 上一帧平滑后的出字速度；本轮刚开始时传 0
+ * @param lagSeconds 稳态落后「多少秒的内容」
+ * @param omega 弹簧角频率：越大越紧、曲线越短
+ */
+internal fun advanceSpringFollow(
+    remainingPx: Float,
+    contentSpeedPxPerSecond: Float,
+    scrollSpeedPxPerSecond: Float,
+    smoothedContentSpeedPxPerSecond: Float,
+    elapsedSeconds: Float,
+    maxSpeedPxPerSecond: Float,
+    maxFrameSeconds: Float,
+    snapDistancePx: Float,
+    minStepPx: Float,
+    lagSeconds: Float = StreamFollowLagSeconds,
+    minLagPx: Float = StreamFollowMinLagPx,
+    maxLagPx: Float = StreamFollowMaxLagPx,
+    contentSmoothingSeconds: Float = StreamFollowContentSmoothingSeconds,
+    omega: Float = BottomFollowSpringOmega,
+    dampingRatio: Float = BottomFollowSpringDampingRatio,
+): StreamFollowFrame {
+    if (elapsedSeconds <= 0f) {
+        return StreamFollowFrame(0f, scrollSpeedPxPerSecond, smoothedContentSpeedPxPerSecond)
+    }
+    if (remainingPx <= 0f) {
+        return StreamFollowFrame(0f, 0f, smoothedContentSpeedPxPerSecond)
+    }
+    if (remainingPx <= snapDistancePx) {
+        return StreamFollowFrame(remainingPx, scrollSpeedPxPerSecond, smoothedContentSpeedPxPerSecond)
+    }
+    val frameSeconds = elapsedSeconds.coerceAtMost(maxFrameSeconds)
+    val substeps = ((frameSeconds / BottomFollowSpringMaxSubstepSeconds).toInt() + 1)
+        .coerceIn(1, BottomFollowSpringMaxSubsteps)
+    val dt = frameSeconds / substeps
+    val contentAlpha = 1f - exp(-dt / contentSmoothingSeconds)
+    val omegaSquared = omega * omega
+    val damping = 2f * dampingRatio * omega
+
+    var smoothed = smoothedContentSpeedPxPerSecond
+    var speed = scrollSpeedPxPerSecond.coerceIn(0f, maxSpeedPxPerSecond)
+    var remaining = remainingPx
+    repeat(substeps) {
+        // 前馈：把成坨出字抹成一条连续的平均速度。
+        smoothed += (contentSpeedPxPerSecond.coerceAtLeast(0f) - smoothed) * contentAlpha
+        val targetLagPx = (smoothed * lagSeconds).coerceIn(minLagPx, maxLagPx)
+        // 弹簧只处理「落后偏离目标」这一项，相对速度用 speed - smoothed。
+        val lagError = remaining - targetLagPx
+        val relativeSpeed = speed - smoothed
+        val acceleration = omegaSquared * lagError - damping * relativeSpeed
+        speed = (speed + acceleration * dt).coerceIn(0f, maxSpeedPxPerSecond)
+        remaining -= (speed * dt).coerceAtMost(remaining)
+    }
+    val walkedPx = remainingPx - remaining
+    if (walkedPx <= 0f) {
+        return StreamFollowFrame(0f, speed, smoothed)
+    }
+    return StreamFollowFrame(
+        stepPx = walkedPx.coerceAtLeast(minStepPx).coerceAtMost(remainingPx),
+        scrollSpeedPxPerSecond = speed,
+        smoothedContentSpeedPxPerSecond = smoothed,
+    )
+}
+
+
+// 逐帧判定键盘是否正在抬起时，inset 至少要比上一帧多这么多像素才算数，
+// 用来吃掉测量抖动与整像素取整。
+internal const val ImeRisingEpsilonPx = 0.5f
+
+/**
+ * 这一帧键盘是否正在把视口顶上去。
+ *
+ * 只看「当前值比上一帧大」，不引入任何时间窗口：键盘抬起动画期间每帧都在长，
+ * 整段动画都判成真；动画一停立刻判成假，跟底马上换回自己的曲线。
+ *
+ * 为什么不能用 keyboardLiftSettling：IME 抬升那条 effect 在流式期间会直接 return，
+ * 从不置位，于是流式里弹键盘只能靠这个几何信号认出来。
+ *
+ * @param bottomInsetPx 当前底部内容内边距（含 IME）
+ * @param previousBottomInsetPx 上一帧的底部内容内边距
+ * @param imeBottomPx 当前 IME 高度
+ * @param previousImeBottomPx 上一帧的 IME 高度
+ */
+/**
+ * 本轮流式回答刚起步时，跟底先按住多久（秒）。
+ *
+ * 目的是让「开头慢」真的看得见：回答一开始就把跟底挂到稳态，屏幕上只是一个固定滞后在匀速滑；
+ * 先按住半秒，正文自己往下长一段，之后弹簧再从静止去追这一整段，起步才有明显的加速过程。
+ */
+internal const val StreamFollowStartDelaySeconds = 0.5f
+
+/**
+ * 本轮流式是否还处在「起步按住期」。
+ *
+ * @param streamStartAtMs 本轮流式开始的时刻（elapsedRealtime 毫秒）；0 表示当前不在流式
+ * @param nowMs 当前时刻（elapsedRealtime 毫秒）
+ */
+internal fun isHoldingStreamFollowStart(
+    streamStartAtMs: Long,
+    nowMs: Long,
+    delaySeconds: Float = StreamFollowStartDelaySeconds,
+): Boolean {
+    if (streamStartAtMs <= 0L) return false
+    val elapsedMs = nowMs - streamStartAtMs
+    if (elapsedMs < 0L) return false
+    return elapsedMs < (delaySeconds * 1000f).toLong()
+}
+
+internal fun isImeRisingNow(
+    bottomInsetPx: Float,
+    previousBottomInsetPx: Float,
+    imeBottomPx: Float,
+    previousImeBottomPx: Float,
+): Boolean =
+    bottomInsetPx > previousBottomInsetPx + ImeRisingEpsilonPx ||
+        imeBottomPx > previousImeBottomPx + ImeRisingEpsilonPx
+
+/**
+ * 非流式自动停靠的门槛：时间线尾条必须还是「会话打开时那条 / 本轮刚答完那条」。
+ *
+ * 同一次组合里有两个写手会去摆历史落点：
+ * 1. 首帧的 `requestScrollToItem(index, scrollOffset = historyDockOffsetPx)`：结构偏移 +
+ *    常量估算，由下一次布局直接采用，没有可见动画；
+ * 2. `snapAnswerToTop`：逐帧探测首行再 scrollBy，是可见位移。
+ *
+ * 两者落点算法本来就不一致（一个按条目顶 + 常量，一个按首行实测）。打开会话时
+ * `initialDockKey == answerId` 把两条路都判成「不用动」，所以问题只在会话打开之后
+ * 尾条换人时才现形：删掉一条回答 / 编辑改出新尾条，1 与 2 会一前一后各摆一次，
+ * 屏幕上就是「先落到一处、再挪一下」的抖动。
+ *
+ * 门槛只拦第 2 条（逐帧那个），第 1 条照常落一次位——于是删除后的停靠仍然发生，
+ * 但整条链路只有一次落点：一跳结束，不再抖。
+ *
+ * 尾条没换人时一律放行；`openedTailKey` 还没取到（会话刚打开、消息还在加载）也放行，
+ * 避免把正常的第一屏落点误拦。
+ *
+ * @param tailKey 当前时间线尾条的 key（没有尾条时传 null）
+ * @param openedTailKey 会话打开时的尾条 key；本轮流式答完会刷新成本轮那条
+ */
+internal fun shouldSnapDockForTail(tailKey: String?, openedTailKey: String?): Boolean {
+    if (tailKey == null) return false
+    if (openedTailKey == null) return true
+    return tailKey == openedTailKey
+}
+
+/**
+ * 这条回答是不是「还该继续停靠的那一条」——允许它后面跟着上下文压缩 / 停止提示这类 notice。
+ *
+ * 原来的判据是「时间线尾条就是它」。这个判据在正常情况下没问题，但压缩提示常常紧跟回答之后
+ * （答完那一刻刚好触发压缩），它一出现尾条就换了人，于是：
+ * - `streamingAnswerId`（尾条回答）变成 null，`handoffStreamingAnswerId` 跟着 null，
+ *   跟底协程的 `waitingForDockHandoff()` 直接判假 —— 跟底永不停笔，一路跟到底；
+ * - 停靠那个 LaunchedEffect 的 key 一变就重跑，第一句就是「尾条不是它」当场退出。
+ * 表现就是「答完刚好触发压缩 → 完全不停靠，一直跟着流到底」。
+ *
+ * 所以这里把「末尾连续的 SystemNotice」当作不存在：它们只是事件提示，不构成新的正文，
+ * 不该改变停靠目标。真正的换人（后面又冒出新的回答、工具链、用户消息）才判假。
+ *
+ * @param entries 当前时间线
+ * @param answerId 待停靠的回答 id；null 直接判假
+ */
+internal fun isDockTailAnswer(entries: List<AgentTimelineEntry>, answerId: String?): Boolean {
+    if (answerId == null) return false
+    for (index in entries.indices.reversed()) {
+        val entry = entries[index]
+        if (entry.key == answerId) return true
+        // 工具链 / 思考过程成组出现，它后面还有东西要出：交给默认跟底。
+        if (entry !is AgentTimelineEntry.Message) return false
+        // 只有 notice 可以「忽略着往后看」；其它消息（新回答、用户消息）都算换人。
+        if (entry.message !is SystemNoticeMessageUi) return false
+    }
+    return false
+}
 
 // 首行字顶相对条目顶边的合理上限（px）：超过说明这一帧的测量还是上一屏的旧值，不能用。
 // 「等正文继续长高」的帧预算：约 0.4 秒。首行在跟底冻结后不会再动，长等无意义。
