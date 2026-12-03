@@ -34,7 +34,7 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
     private val shared = SharedShadowResources.bundle
     private val specifications = shared.specifications
     private val lutShader = shared.lutShader
-    private val slots = Array(surfaceCount) { arrayOfNulls<ProjectionDraw>(2) }
+    private val slots = Array(surfaceCount) { Array(2) { ProjectionSlot() } }
 
     /** 长度均为像素; 网格包含轴向缩放, Canvas 只承接平移, alpha 不再由外层重复相乘。 */
     fun draw(canvas: Canvas, slot: Int, width: Float, height: Float, sx: Float, sy: Float,
@@ -56,8 +56,9 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
                 if (localOrigin) 0f else windowX, if (localOrigin) 0f else windowY, alpha < 1f,
                 elevation, lightY, lightZ, lightRadius, outline,
                 radius.coerceIn(0f, min(width, height) * 0.5f), clipping)
-            val draw = slots[slot][index]?.takeIf { it.key == key } ?: makeDraw(key, index == 1).also {
-                slots[slot][index] = it
+            val projectionSlot = slots[slot][index]
+            val draw = projectionSlot.draw?.takeIf { it.key == key } ?: makeDraw(projectionSlot, key, index == 1).also {
+                projectionSlot.draw = it
             }
             updateColor(draw, argb)
             draw.node?.let { canvas.drawRenderNode(it) } ?: draw.mesh?.let {
@@ -71,7 +72,7 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
         }
     }
 
-    private fun makeDraw(key: ShadowKey, spot: Boolean): ProjectionDraw {
+    private fun makeDraw(slot: ProjectionSlot, key: ShadowKey, spot: Boolean): ProjectionDraw {
         val oval = key.outline == CouiShadowOutline.Oval
         val projection = floatingShadowGeometry(key.width, key.height, key.sx, key.sy, key.x, key.y,
             key.elevation, key.lightY, key.lightZ, key.lightRadius, key.transparent, oval, spot,
@@ -99,8 +100,12 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
             paint.shader = lutShader
             return ProjectionDraw(key, projection, paint, mesh = mesh, node = node)
         }
-        val capsuleClip = if (!oval && key.clipping) RuntimeShader(SharedShadowResources.materialClipSource).apply {
-            setFloatUniform("u_rect", rect.left, rect.top, rect.right, rect.bottom)
+        val capsuleClip = if (!oval && key.clipping) {
+            val shader = slot.capsuleClip ?: RuntimeShader(SharedShadowResources.materialClipSource).also {
+                slot.capsuleClip = it
+            }
+            shader.setFloatUniform("u_rect", rect.left, rect.top, rect.right, rect.bottom)
+            shader
         } else null
         paint.shader = if (projection.fast) lutShader else capsuleClip
         return ProjectionDraw(key, projection, paint, mesh = mesh,
@@ -162,6 +167,7 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
         val bottom = ceil(bounds.bottom).toInt()
         // RenderEffect 保存 uniform 快照, 两路投影可复用同一 Shader 程序。
         val clip = if (clipping) {
+            // 裁剪片段按椭圆/胶囊各一份全局复用：设好 uniform 立刻快照成 RenderEffect，快照后互不影响。
             val shader = SharedShadowResources.clipShader(oval)
             shader.setFloatUniform("u_rect", caster.left - left, caster.top - top, caster.right - left, caster.bottom - top)
             RenderEffect.createRuntimeShaderEffect(shader, "image")
@@ -184,6 +190,11 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
         val lightY: Float, val lightZ: Float, val lightRadius: Float, val outline: CouiShadowOutline,
         val radius: Float, val clipping: Boolean)
 
+    private class ProjectionSlot {
+        var draw: ProjectionDraw? = null
+        var capsuleClip: RuntimeShader? = null
+    }
+
     private class ProjectionDraw(val key: ShadowKey, val projection: ShadowProjection, val paint: Paint,
         val mesh: Mesh? = null, val node: RenderNode? = null, val path: Path? = null,
         val clipShader: RuntimeShader? = null) {
@@ -191,7 +202,7 @@ class CouiShadowRenderer(surfaceCount: Int = 1) {
     }
 }
 
-/** 共享无状态、不可变的网格规范与静态 LUT 表，以及「设 uniform 后立即快照」的裁剪片段。 */
+/** 仅共享无状态、不可变的网格规范与静态 LUT 表；各节点仍独立持有可变槽位与裁剪着色器。 */
 @RequiresApi(34)
 private object SharedShadowResources {
     val materialClipSource: String = shadowClipShader(oval = false, image = false)
@@ -200,8 +211,7 @@ private object SharedShadowResources {
 
     fun clipSource(oval: Boolean): String = if (oval) ovalClipSource else capsuleClipSource
 
-    /* 裁剪片段按椭圆/胶囊各一份：调用处都是「设好 uniform 立刻快照成 RenderEffect」，
-       快照后互不影响，因此可以全局复用；renderer 实例与阴影槽位仍按节点独占。 */
+    /* 裁剪片段全局各一份；renderer 实例与阴影槽位仍按节点独占。 */
     private var ovalClipShader: RuntimeShader? = null
     private var capsuleClipShader: RuntimeShader? = null
 

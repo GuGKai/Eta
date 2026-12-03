@@ -1,11 +1,12 @@
-// COUI-Kit 0.0.1-alpha23 的本地源码副本（vendor），只为本 fork 保留三处补丁：
+// COUI-Kit 0.0.1-alpha25 的本地源码副本（vendor），只为本 fork 保留三处补丁：
 // 1. 触点菜单（CouiMenuAnchor）纵向不再压住触发控件，见
 //    src/main/java/com/itos/coui/menu/Menu.kt 与 CouiMenuMotion.kt 的 avoidAnchorGap。
 // 2. CouiPageComponents 的分组标题/正文留白参数化（horizontalMargin），见
 //    src/main/java/com/itos/coui/layout/CouiPageComponents.kt。
-// 3. 着色器共享池：主材质/焦散片段、阴影裁剪片段、覆盖度归一化片段改成全局编译一次复用，
-//    渲染器与阴影槽位仍按节点独占。见 effect/CouiFloatingSurfaces.kt、
-//    effect/CouiShadowRenderer.kt、effect/CouiCoverageBlurEffect.kt。
+// 3. 着色器共享池：主材质（三槽合一份，uMaterialIndex 选槽）/焦散片段、阴影裁剪片段、
+//    覆盖度归一化片段改成全局编译一次复用，渲染器与阴影槽位仍按节点独占。
+//    alpha25 的 FloatingShaderProgram 快照包装与 ProjectionSlot.capsuleClip 已一并吸收。
+//    见 effect/CouiFloatingSurfaces.kt、effect/CouiShadowRenderer.kt、effect/CouiCoverageBlurEffect.kt。
 // 未复制上游 navigation3 包：该组件依赖 androidx.navigation3:navigation3-ui 1.2.1，
 // 而本 fork 的导航栈是 miuix-nav（top.yukonga.miuix.kmp.nav），用不上，也不引入该依赖。
 // 升级步骤：把上游 tag 的 coui/src 覆盖过来（排除 navigation3/），再重新应用这两处改动。
@@ -38,7 +39,7 @@ kotlin {
     }
 }
 
-// 依赖与上游 coui/build.gradle.kts 保持一致（版本已对照 COUI-Kit 0.0.1-alpha23 的 version catalog；
+// 依赖与上游 coui/build.gradle.kts 保持一致（版本已对照 COUI-Kit 0.0.1-alpha25 的 version catalog；
 // 上游另有 navigation3-ui 与 lifecycle-runtime-compose 两条，仅 navigation3 包使用，本 fork 不引入）。
 dependencies {
     api("androidx.compose.ui:ui:1.13.0")

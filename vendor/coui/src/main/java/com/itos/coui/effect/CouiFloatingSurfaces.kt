@@ -82,19 +82,16 @@ data class CouiFloatingShadow(
     val smoothCorner: Boolean = false,
 )
 
-/** 创建时直接验证原生片段能否编译; 宿主负责报告失败, 不在绘制时吞没错误。 */
+/** 构造时取得所需的着色程序，首次编译失败时由宿主处理。 */
 @RequiresApi(34)
 class CouiFloatingRenderer private constructor(internal val surfaceCount: Int) {
     constructor() : this(3)
 
     internal val standalone = surfaceCount == 1
-    // 片段从共享池取：编译一次全局复用；uniform 由各节点设好后立即快照，互不串味。
-    internal val shaders = if (standalone) listOf(SharedFloatingResources.standaloneFloatingShader())
-        else listOf(SharedFloatingResources.floatingShader())
+    internal val materialPrograms = if (standalone) SharedFloatingResources.standalone else SharedFloatingResources.material
     internal val shadowRenderer = CouiShadowRenderer(surfaceCount)
+    internal val causticProgram = SharedFloatingResources.caustic
     internal val destinationEffect: RenderEffect = SharedFloatingResources.destinationEffect
-
-    internal fun causticShader(): RuntimeShader = SharedFloatingResources.causticShader()
 
     companion object {
         fun standalone(): CouiFloatingRenderer = CouiFloatingRenderer(1)
@@ -103,35 +100,28 @@ class CouiFloatingRenderer private constructor(internal val surfaceCount: Int) {
     }
 }
 
-/**
- * 共享编译产物：目标滤镜，以及主材质 / 焦散片段按槽位各一份。
- *
- * 片段带可变 uniform，但每个绘制节点都是「设好参数马上快照成 RenderEffect」，快照之后互不影响，
- * 因此片段对象可以全局复用。renderer 实例仍然不行：阴影槽位缓存与颜色重录都按节点独占。
- */
+/** 每次完整写入当前主体的 uniform，并在其他调用写入前生成独立的 RenderEffect 快照。 */
+@RequiresApi(34)
+internal class FloatingShaderProgram(source: String) {
+    private val shader = RuntimeShader(source)
+
+    inline fun createEffect(setUniforms: RuntimeShader.() -> Unit): RenderEffect = synchronized(shader) {
+        shader.setUniforms()
+        RenderEffect.createRuntimeShaderEffect(shader, "u_originShader")
+    }
+}
+
 @RequiresApi(34)
 private object SharedFloatingResources {
+    val standalone by lazy { listOf(FloatingShaderProgram(couiFloatingStandaloneShader())) }
+    /** 三个主体槽位共用同一份融球片段，槽位由 uniform uMaterialIndex 运行期选。 */
+    val material by lazy { listOf(FloatingShaderProgram(couiFloatingShader())) }
+    val caustic by lazy { FloatingShaderProgram(CouiCausticShader) }
     val destinationEffect: RenderEffect by lazy {
-        // 首次取用时就校验焦散片段能否编译，失败要在这里报出来。
-        causticShader()
         RenderEffect.createRuntimeShaderEffect(
             RuntimeShader("uniform shader image; half4 main(float2 p) { return image.eval(p); }"), "image",
         )
     }
-
-    /** 主材质片段：0 号是单主体；1 号是全部主体槽位共用的融球片段，槽位由 uMaterialIndex 运行期选。 */
-    private val floatingShaders = arrayOfNulls<RuntimeShader>(2)
-
-    fun standaloneFloatingShader(): RuntimeShader =
-        floatingShaders[0] ?: RuntimeShader(couiFloatingStandaloneShader()).also { floatingShaders[0] = it }
-
-    fun floatingShader(): RuntimeShader =
-        floatingShaders[1] ?: RuntimeShader(couiFloatingShader()).also { floatingShaders[1] = it }
-
-    /** 焦散片段：源码唯一且与槽位无关；每次绘制都无条件设满参数后立即快照，各主体共用一份。 */
-    private val causticFragment by lazy { RuntimeShader(CouiCausticShader) }
-
-    fun causticShader(): RuntimeShader = causticFragment
 }
 
 /**
@@ -360,7 +350,7 @@ private fun Modifier.floatingSurfaces(
                         // 顶栏不回填背景; 默认路径仍保留完整 destination, 不改成 PLUS 光贡献。
                         appendPatch(causticLayers[index], node.mapRect(optical),
                             blendMode = if (foregroundComposition) ComposeBlendMode.SrcOver else ComposeBlendMode.Src) { bounds ->
-                            renderer.causticShader().apply {
+                            renderer.causticProgram.createEffect {
                                 setIntUniform("u_foregroundComposition", if (foregroundComposition) 1 else 0)
                                 setFloatUniform("u_offset", bounds.left - node.bounds.left, bounds.top - node.bounds.top)
                                 setFloatUniform("u_invScale", 1f / node.scaleX, 1f / node.scaleY)
@@ -370,7 +360,7 @@ private fun Modifier.floatingSurfaces(
                                     shadow.causticColor.blue, shadow.causticColor.alpha * node.alpha, shadow.layout.left, shadow.layout.top,
                                     shadow.layout.right, shadow.layout.bottom, shadow.sdf, shadow.power, shadow.powerMix,
                                     shadow.speed, 0.45f, 0.6f))
-                            }.let { RenderEffect.createRuntimeShaderEffect(it, "u_originShader") }
+                            }
                         }
                     }
                 }
@@ -383,49 +373,49 @@ private fun Modifier.floatingSurfaces(
                         val height = bounds.height
                         val origin = bounds.topLeft
                         val ball = node.ball(height, origin)
-                        val shader = renderer.shaders[0]
-                        val common = floatArrayOf(bounds.width * 0.5f, height * 0.5f, ball[0], ball[1], ball[2],
-                            ball[3], ball[4], ball[5], ball[6], ball[7], height, 0f)
-                        shader.setFloatUniform("u_size", bounds.width, height)
-                        // 只淡出材质前景; 最后合成的 destination 必须保持原 alpha。
-                        shader.setFloatUniform("u_alpha", node.alpha)
-                        shader.setFloatUniform("uUseMenuLightEdge", if (useMenuLightEdge) 1f else 0f)
-                        shader.setFloatUniform("u_commonArray", common)
-                        if (renderer.standalone) {
-                            shader.setFloatUniform("u_baseShapeCtxArray", floatingShapeContext(ball[2], ball[3], ball[5], ball[4]))
-                        } else {
-                            // 三个主体槽位共用同一份片段，只换槽位下标；uniform 无条件设满后才快照。
-                            shader.setIntUniform("uMaterialIndex", material.index)
-                            val activeBalls = floatingBallSlots(index, materials.map { it.index }).map { slot ->
-                                if (nodes[slot].visible) nodes[slot].ball(height, origin) else FloatArray(8)
+                        val program = renderer.materialPrograms[0]
+                        val materialEffect = program.createEffect {
+                            val common = floatArrayOf(bounds.width * 0.5f, height * 0.5f, ball[0], ball[1], ball[2],
+                                ball[3], ball[4], ball[5], ball[6], ball[7], height, 0f)
+                            setFloatUniform("u_size", bounds.width, height)
+                            // 只淡出材质前景; 最后合成的 destination 必须保持原 alpha。
+                            setFloatUniform("u_alpha", node.alpha)
+                            setFloatUniform("uUseMenuLightEdge", if (useMenuLightEdge) 1f else 0f)
+                            setFloatUniform("u_commonArray", common)
+                            if (renderer.standalone) {
+                                setFloatUniform("u_baseShapeCtxArray", floatingShapeContext(ball[2], ball[3], ball[5], ball[4]))
+                            } else {
+                                // 三个槽位共用同一份片段，只换槽位下标；uniform 无条件设满后才快照。
+                                setIntUniform("uMaterialIndex", material.index)
+                                val activeBalls = floatingBallSlots(index, materials.map { it.index }).map { slot ->
+                                    if (nodes[slot].visible) nodes[slot].ball(height, origin) else FloatArray(8)
+                                }
+                                // Native Shader 的 influence 容量为 3；未注册槽位保持零，不产生绘制/内容节点。
+                                val balls = List(3) { slot -> activeBalls.getOrNull(slot) ?: FloatArray(8) }
+                                balls.forEachIndexed { i, linked ->
+                                    setFloatUniform("u_ball${i + 1}Array", linked)
+                                    setFloatUniform("u_ball${i + 1}ShapeCtxArray", floatingShapeContext(linked[2], linked[3], linked[5], linked[4]))
+                                }
+                                setFloatUniform("u_preCmpArray12", floatingPair(balls[0], balls[1], 4f * density))
+                                setFloatUniform("u_preCmpArray13", floatingPair(balls[0], balls[2], 4f * density))
+                                setFloatUniform("u_preCmpArray23", floatingPair(balls[1], balls[2], 4f * density))
                             }
-                            // Native Shader 的 influence 容量为 3；未注册槽位保持零，不产生绘制/内容节点。
-                            val balls = List(3) { slot -> activeBalls.getOrNull(slot) ?: FloatArray(8) }
-                            balls.forEachIndexed { i, linked ->
-                                shader.setFloatUniform("u_ball${i + 1}Array", linked)
-                                shader.setFloatUniform("u_ball${i + 1}ShapeCtxArray", floatingShapeContext(linked[2], linked[3], linked[5], linked[4]))
+                            val edge = floatingEdge(ball, material.edgeWidthDp * density,
+                                if (contourGlowEnabled) material.edgeAlpha else 0f, material.strokeType)
+                            val glow = floatingInnerGlow(ball, if (contourGlowEnabled) material.innerGlowAlpha else 0f,
+                                material.strokeType, material.innerGlowScale)
+                            for (parameters in listOf(edge, glow)) {
+                                parameters[0] = material.lightColor.red
+                                parameters[1] = material.lightColor.green
+                                parameters[2] = material.lightColor.blue
                             }
-                            shader.setFloatUniform("u_preCmpArray12", floatingPair(balls[0], balls[1], 4f * density))
-                            shader.setFloatUniform("u_preCmpArray13", floatingPair(balls[0], balls[2], 4f * density))
-                            shader.setFloatUniform("u_preCmpArray23", floatingPair(balls[1], balls[2], 4f * density))
+                            setFloatUniform("u_edgeArray", edge)
+                            setFloatUniform("u_shadowArray", glow)
+                            setFloatUniform("u_shadowShapeCtxArray", floatingShadowShapeContext(ball, glow))
+                            setColorUniform("u_color", Color.Transparent.toArgb())
+                            setColorUniform("u_themeTint", resolveCouiThemeTint(material.themeTint).toArgb())
                         }
-                        val edge = floatingEdge(ball, material.edgeWidthDp * density,
-                            if (contourGlowEnabled) material.edgeAlpha else 0f, material.strokeType)
-                        val glow = floatingInnerGlow(ball, if (contourGlowEnabled) material.innerGlowAlpha else 0f,
-                            material.strokeType, material.innerGlowScale)
-                        for (parameters in listOf(edge, glow)) {
-                            parameters[0] = material.lightColor.red
-                            parameters[1] = material.lightColor.green
-                            parameters[2] = material.lightColor.blue
-                        }
-                        shader.setFloatUniform("u_edgeArray", edge)
-                        shader.setFloatUniform("u_shadowArray", glow)
-                        shader.setFloatUniform("u_shadowShapeCtxArray", floatingShadowShapeContext(ball, glow))
-                        shader.setColorUniform("u_color", Color.Transparent.toArgb())
-                        shader.setColorUniform("u_themeTint", resolveCouiThemeTint(material.themeTint).toArgb())
-                        val effect = RenderEffect.createChainEffect(
-                            RenderEffect.createRuntimeShaderEffect(shader, "u_originShader"), materialInputs[index],
-                        )
+                        val effect = RenderEffect.createChainEffect(materialEffect, materialInputs[index])
                         // 分开材质前景与完整背景, 不让材质 patch 外沿覆盖实际 destination。
                         // shortcut: 独立兄弟节点不自动录制；重叠时由宿主加入 backdrop。
                         if (foregroundComposition) effect else
